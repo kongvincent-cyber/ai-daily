@@ -63,6 +63,7 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-detail-table td,.benchmark-detail-table th{padding:5px 3px;text-align:right;border-bottom:1px solid #273247}
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
+#app[data-loading-report] #workspace>:not(#feed-slot),#app[data-loading-report] #workspace-nav,#app[data-loading-report] #dsel,#app[data-loading-report] .foot{display:none!important}
 </style><link rel="stylesheet" href="workspace.css?v=20261013-desktop1"></head><body>
 <div id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
 <div style="font-size:17px;font-weight:700">AI 6-Layer Daily</div>
@@ -136,12 +137,12 @@ async function deriveKey(pw){
  const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
  return crypto.subtle.deriveKey({name:"PBKDF2",salt:SALT,iterations:ITER,hash:"SHA-256"},km,{name:"AES-GCM",length:256},true,["decrypt"]);
 }
-async function dec(buf){const b=new Uint8Array(buf);
- const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},KEY,b.slice(12));
+async function dec(buf,key=KEY){const b=new Uint8Array(buf);
+ const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},key,b.slice(12));
  return JSON.parse(new TextDecoder().decode(pt));}
 async function fetchEnc(p){const r=await fetch(p+"?t="+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error(p);return dec(await r.arrayBuffer());}
 async function verifiedPayload(p){
- const response=await fetch(p+'?t='+Date.now(),{cache:'no-store'});if(!response.ok)throw Error(p);
+ const response=await fetch(p,{cache:'no-cache',signal:AbortSignal.timeout(90000)});if(!response.ok)throw Error(p);
  const bytes=await response.arrayBuffer(),data=await dec(bytes),guard=window.AIDailyMembershipGuard;
  if(!guard)throw Error('Membership guard unavailable');
  if(p.startsWith('data/')&&data.date<'2026-11-09'){
@@ -162,7 +163,7 @@ async function verifiedPayload(p){
 }
 async function reportKeyForPasscode(password){
  try{
-  const response=await fetch("passcode-access.json",{cache:"no-store"});
+  const response=await fetch("passcode-access.json",{cache:"no-cache",signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw Error("Passcode configuration unavailable");
   const envelope=await response.json();
   if(envelope.version!==1)throw Error("Unknown passcode configuration");
@@ -174,21 +175,56 @@ async function reportKeyForPasscode(password){
   return deriveKey(password.trim().toUpperCase());
  }
 }
-async function unlock(){
- const pw=document.getElementById("pw").value;
- document.getElementById("lockmsg").textContent="";
- try{KEY=await reportKeyForPasscode(pw);await boot();
-  const raw=await crypto.subtle.exportKey("raw",KEY);
-  try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
- }catch(e){document.getElementById("lockmsg").textContent="Wrong passcode or data unavailable";KEY=null;}
+let unlockAttempt=0,reportBusy=false;
+async function unlock(saved=false){
+ const attempt=++unlockAttempt;
+ const msg=document.getElementById("lockmsg");
+ let key,stage="key";
+ try{
+  if(saved){
+   const raw=localStorage.getItem("k");
+   if(!raw)return;
+   key=await crypto.subtle.importKey("raw",Uint8Array.from(atob(raw),c=>c.charCodeAt(0)),"AES-GCM",true,["decrypt"]);
+  }else{
+   key=await reportKeyForPasscode(document.getElementById("pw").value);
+  }
+  if(attempt!==unlockAttempt)return;
+  msg.textContent="正在核實解鎖…";
+  stage="network";
+  const response=await fetch("history.enc",{cache:"force-cache",signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error("History unavailable");
+  const bytes=await response.arrayBuffer();
+  stage="authenticate";
+  await dec(bytes,key);
+  if(attempt!==unlockAttempt)return;
+  KEY=key;
+  if(!saved){
+   const raw=await crypto.subtle.exportKey("raw",key);
+   if(attempt!==unlockAttempt)return;
+   try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
+  }
+  document.getElementById("pw").value="";
+  const app=document.getElementById("app");
+  app.setAttribute("data-loading-report","");
+  app.style.display="block";
+  document.getElementById("lock").style.display="none";
+  window.MassiveLive?.startDevice?.();
+  loadCurrentReport();
+ }catch(e){
+  if(attempt!==unlockAttempt)return;
+  msg.textContent=stage==="network"?"未能連接已加密嘅 App 資料。請重新連線。":saved?"呢部裝置儲存嘅解鎖資料無法開啟 App。請輸入新密碼。":"未能核實密碼。請檢查輸入嘅大小楷。";
+ }
 }
-async function tryCache(){const k=localStorage.getItem("k");if(!k)return;
- try{KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),{name:"AES-GCM"},true,["decrypt"]);await boot();}
- catch(e){KEY=null;document.getElementById("lockmsg").textContent="Saved unlock temporarily unavailable. Please retry when connected.";}}
+async function loadCurrentReport(){
+ if(reportBusy||!KEY)return;
+ reportBusy=true;
+ try{await boot();}
+ catch(e){document.getElementById("auto-update-status").textContent="收市資料未能載入。即時行情會獨立更新。";}
+ finally{reportBusy=false;}
+}
 async function boot(){
  D=await verifiedPayload("latest.enc");
- document.getElementById("lock").style.display="none";
- document.getElementById("app").style.display="block";
+ document.getElementById("app").removeAttribute("data-loading-report");
  SER=null;LASTC=null;openG=null;render();
  if(window.AIAutomationStatus)window.AIAutomationStatus();
  if(window.AIReportsRefresh)window.AIReportsRefresh();
@@ -200,9 +236,10 @@ async function boot(){
  try{HIST=await fetchEnc("history.enc");renderHist();}catch(e){}
 }
 async function refreshLatest(){
- if(!KEY)return;
+ if(!KEY||reportBusy)return;
+ if(!D){await loadCurrentReport();return;}
  try{const r=await fetch("manifest.json?t="+Date.now(),{cache:"no-store"});if(!r.ok)return;const m=await r.json();
- if(m.updated&&m.updated!==MAN?.updated){await boot();}
+ if(m.updated&&m.updated!==MAN?.updated){await loadCurrentReport();}
  }catch(e){/* Preserve the last displayed data and saved key on network failure. */}
 }
 let lastForegroundCheck=0;
@@ -625,7 +662,7 @@ async function showAdv(){
   <div style="font-size:13px;margin:6px 0">Today: <b>${D.stats.up}%</b></div>${chart}`);
 }
 document.getElementById("pw").addEventListener("keydown",e=>{if(e.key==="Enter")unlock()});
-tryCache();
+unlock(true);
 </script>
 <script defer src="workspace.js?v=20261120-dated-release"></script>
 <script defer src="mobile_update.js?v=20261110-production318"></script>
@@ -682,7 +719,7 @@ tryCache();
 
 </script>
 <script defer src="massive_live_core.js?v=20261024-layer-close1"></script>
-<script defer src="massive_live.js?v=20261120-dated-release"></script>
+<script defer src="massive_live.js?v=20261201-feed-start"></script>
 </body></html>
 
 
