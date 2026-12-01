@@ -43,6 +43,7 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 #lock{position:fixed;inset:0;background:#0e1117;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:30px;z-index:9}
 #lock input{background:#161b26;border:1px solid #2a3448;border-radius:10px;color:#fff;font-size:17px;padding:12px 14px;width:100%;max-width:320px;text-align:center;letter-spacing:1px}
 #lock button{font-size:15px;padding:10px 26px;background:#24437a;color:#fff;border:none;border-radius:10px}
+#lock[data-saved] #pw,#lock[data-saved] button[type=submit]{display:none}
 #lockmsg{color:#ff7a6b;font-size:13px;min-height:18px}
 .hist{display:flex;gap:10px;overflow-x:auto;padding:4px 0}
 .hcard{min-width:104px;background:#161b26;border:1px solid #232c3d;border-radius:10px;padding:8px 10px;font-size:11px;color:#8a93a6}
@@ -64,12 +65,13 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
 </style><link rel="stylesheet" href="workspace.css?v=20261013-desktop1"></head><body>
-<form id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
+<form id="lock" data-saved><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
 <div style="font-size:17px;font-weight:700">AI 6-Layer Daily</div>
 <input id="pw" name="password" type="password" placeholder="Enter passcode" autocomplete="current-password">
 <button type="submit">Unlock</button><button type="button" id="retry-unlock" hidden>Retry saved unlock</button><div id="lockmsg" role="status"></div></form>
 <div id="app" style="display:none">
 <header id="app-header">
+<div id="stored-session" role="status" class="lab"></div>
 <div id="auto-update-status" class="lab" role="status" style="margin-bottom:6px"></div>
 <h1><span>AI 6-Layer Daily <small class="desktop-only workspace-edition">Market workspace</small></span><span style="display:flex;gap:6px;align-items:center"><label class="lab" for="dsel">收市歷史</label><select id="dsel" onchange="loadDay(this.value)"></select></span></h1>
 <div class="sub" id="sub"></div>
@@ -140,19 +142,22 @@ async function dec(buf){const b=new Uint8Array(buf);
  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},KEY,b.slice(12));
  return JSON.parse(new TextDecoder().decode(pt));}
 async function fetchEnc(p){const r=await fetch(p+"?t="+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error(p);return dec(await r.arrayBuffer());}
-async function reportBytes(path,status){
+async function reportBytes(path,status,metadata){
  const controller=new AbortController();
- const timer=setTimeout(()=>controller.abort(),45000);
+ let timer;
+ const resetDeadline=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);};
+ resetDeadline();
  try{
   const response=await fetch(path,{cache:"no-cache",signal:controller.signal});
   if(!response.ok)throw Error("HTTP "+response.status);
+  if(metadata)metadata.tag=response.headers.get("etag")||"";
   const reader=response.body?.getReader();
   if(!reader)return await response.arrayBuffer();
   const chunks=[];let count=0;
   for(;;){
    const {done,value}=await reader.read();
    if(done)break;
-   chunks.push(value);count+=value.byteLength;
+   resetDeadline();chunks.push(value);count+=value.byteLength;
    if(status)status("Downloading report · "+(count/1048576).toFixed(1)+" MB");
   }
   const bytes=new Uint8Array(count);let offset=0;
@@ -171,14 +176,49 @@ async function latestArchivePath(){
  }finally{clearTimeout(timer);}
 }
 async function verifiedPayload(p,status){
+ const latest=p==="latest.enc",metadata={};
  let bytes;
- try{bytes=await reportBytes(p,status);}
+ try{bytes=await reportBytes(p,status,metadata);}
  catch(error){
   if(p!=="latest.enc"||!status)throw error;
   status("Trying the dated copy…");
   p=await latestArchivePath();
   bytes=await reportBytes(p,status);
  }
+ const data=await verifyBytes(p,bytes,status);
+ if(latest)await rememberReport(bytes,data,metadata.tag);
+ return data;
+}
+const reportSlot="device-snapshot/latest.enc";
+let reportStored=false,displayedTag="",latestDate="",refreshing=false,viewingHistory=false;
+async function rememberReport(bytes,data,tag){
+ displayedTag=tag||"";latestDate=data.date;
+ try{
+  const cache=await caches.open("ai-daily-verified-v1");
+  await cache.put(reportSlot,new Response(bytes,{headers:{"X-Report-ETag":displayedTag}}));
+  reportStored=true;return true;
+ }catch(e){reportStored=false;return false;}
+}
+async function savedReport(){
+ try{
+  const cache=await caches.open("ai-daily-verified-v1");
+  const response=await cache.match(reportSlot);
+  if(response){
+   const data=await verifyBytes("latest.enc",await response.arrayBuffer());
+   reportStored=true;displayedTag=response.headers.get("X-Report-ETag")||"";latestDate=data.date;
+   return data;
+  }
+ }catch(e){}
+ // Migrate a complete response retained by the previous app, without a network request.
+ try{
+  const r=await fetch("latest.enc",{mode:"same-origin",cache:"only-if-cached"});
+  if(!r.ok)return null;
+  const bytes=await r.arrayBuffer(),data=await verifyBytes("latest.enc",bytes);
+  await rememberReport(bytes,data,r.headers.get("etag"));
+  return data;
+ }catch(e){return null;}
+}
+async function verifyBytes(p,bytes,status){
  if(status)status("Decrypting report…");
  const data=await dec(bytes),guard=window.AIDailyMembershipGuard;
  if(status)status("Checking report membership and indices…");
@@ -205,40 +245,48 @@ async function unlock(saved=false){
  if(unlocking)return;
  unlocking=true;
  const msg=document.getElementById("lockmsg"),retry=document.getElementById("retry-unlock");
- const pw=document.getElementById("pw");
+ const pw=document.getElementById("pw"),form=document.getElementById("lock");
  try{
   if(saved){
    let k;
    try{k=localStorage.getItem("k");}
-   catch(e){msg.textContent="Device storage unavailable. Use Password AutoFill.";return;}
-   if(!k){msg.textContent="No saved unlock in this browser. Use Password AutoFill or open the original Home Screen app.";return;}
-   retry.hidden=false;
+   catch(e){form.removeAttribute("data-saved");msg.textContent="Device storage unavailable. Use Password AutoFill.";return;}
+   if(!k){form.removeAttribute("data-saved");msg.textContent="No saved unlock in this browser. Use Password AutoFill or open the original Home Screen app.";return;}
+   form.setAttribute("data-saved","");retry.hidden=true;
    KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),{name:"AES-GCM"},true,["decrypt"]);
   }else{
    if(!pw.value.trim()){pw.focus();return;}
    KEY=await deriveKey(pw.value.trim().toUpperCase());
   }
   msg.textContent="Opening encrypted report…";
-  const data=await verifiedPayload("latest.enc",value=>{msg.textContent=value;});
+  const local=saved&&await savedReport();
+  const data=local||await verifiedPayload("latest.enc",value=>{msg.textContent=value;});
   if(!saved){
    const raw=await crypto.subtle.exportKey("raw",KEY);
    try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
   }
-  await boot(data);
+  boot(data);
+  if(local)queueMicrotask(refreshLatest);
  }catch(e){
   KEY=null;
+  retry.hidden=!saved;
   const stage=msg.textContent;
+  if(stage.startsWith("Decrypting")||!saved)form.removeAttribute("data-saved");
   msg.textContent=stage.startsWith("Checking")?"Report validation failed: "+e.message:stage.startsWith("Decrypting")?"This key could not decrypt the downloaded report.":"Report could not open ("+stage+"). "+(e.name==="AbortError"?"Download timed out.":e.message);
  }finally{unlocking=false;}
 }
-async function boot(data){
- D=data??await verifiedPayload("latest.enc");
+function boot(data){
+ D=data;
+ document.getElementById("stored-session").textContent="報告日期 "+data.date+(reportStored?"":" · 此裝置未能儲存離線副本");
  document.getElementById("lock").style.display="none";
  document.getElementById("app").style.display="block";
  SER=null;LASTC=null;openG=null;render();
  if(window.AIAutomationStatus)window.AIAutomationStatus();
  if(window.AIReportsRefresh)window.AIReportsRefresh();
  if(window.AIResearchRefresh)window.AIResearchRefresh();
+ hydrateReportExtras();
+}
+async function hydrateReportExtras(){
  try{MAN=await (await fetch("manifest.json?t="+Date.now())).json();
   const s=document.getElementById("dsel");
   s.innerHTML=MAN.dates.slice().reverse().map(d=>`<option value="${d}">${d.slice(4,6)}/${d.slice(6,8)}</option>`).join("");
@@ -246,17 +294,28 @@ async function boot(data){
  try{HIST=await fetchEnc("history.enc");renderHist();}catch(e){}
 }
 async function refreshLatest(){
- if(unlocking||!KEY||!D)return;
- try{const r=await fetch("manifest.json?t="+Date.now(),{cache:"no-store"});if(!r.ok)return;const m=await r.json();
- if(m.updated&&m.updated!==MAN?.updated){await boot();}
- }catch(e){/* Preserve the last displayed data and saved key on network failure. */}
+ if(unlocking||refreshing||!KEY||!D)return;
+ refreshing=true;
+ const current=D,note=document.getElementById("stored-session");
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+ try{
+  const r=await fetch("latest.enc",{method:"HEAD",cache:"no-cache",signal:controller.signal});
+  if(!r.ok)throw Error("Report check failed");
+  const tag=r.headers.get("etag");
+  if(!tag||tag!==displayedTag){
+   const fresh=await verifiedPayload("latest.enc");
+   if(current===D&&!viewingHistory&&current.date<=fresh.date)boot(fresh);
+  }
+  if(D.date===latestDate)note.textContent="報告日期 "+D.date+" · 已核對更新";
+ }catch(e){note.textContent="顯示已驗證報告 "+D.date+" · 暫未能核對更新";}
+ finally{clearTimeout(timer);refreshing=false;}
 }
 let lastForegroundCheck=0;
 function checkOnReturn(){if(document.visibilityState!=="visible"||Date.now()-lastForegroundCheck<30000)return;lastForegroundCheck=Date.now();refreshLatest();}
 document.addEventListener("visibilitychange",checkOnReturn);
 window.addEventListener("pageshow",checkOnReturn);
 window.addEventListener("online",checkOnReturn);
-async function loadDay(d){try{D=await verifiedPayload("data/"+d+".enc");openG=null;LASTC=null;closeDetail();document.getElementById("q").value="";window.AppWorkspace?.onDayChange();render();}catch(e){document.getElementById('auto-update-status').textContent='該日資料未通過核對；保留目前已驗證資料。';}}
+async function loadDay(d){viewingHistory=d!==latestDate.replaceAll("-","");try{D=await verifiedPayload("data/"+d+".enc");openG=null;LASTC=null;closeDetail();document.getElementById("q").value="";window.AppWorkspace?.onDayChange();render();}catch(e){document.getElementById('auto-update-status').textContent='該日資料未通過核對；保留目前已驗證資料。';}}
 function spark(seq,w=120,h=26){
  if(!seq||seq.length<2)return"";
  const vs=seq.map(p=>p.v!==undefined?p.v:p);
@@ -674,6 +733,7 @@ document.getElementById("lock").addEventListener("submit",e=>{e.preventDefault()
 document.getElementById("retry-unlock").addEventListener("click",()=>unlock(true));
 window.addEventListener("online",()=>{if(!KEY)unlock(true);});
 unlock(true);
+if("serviceWorker" in navigator)navigator.serviceWorker.register("./startup-worker.js").catch(()=>{});
 </script>
 <script defer src="workspace.js?v=20261120-dated-release"></script>
 <script defer src="mobile_update.js?v=20261110-production318"></script>
@@ -732,6 +792,7 @@ unlock(true);
 <script defer src="massive_live_core.js?v=20261024-layer-close1"></script>
 <script defer src="massive_live.js?v=20261120-dated-release"></script>
 </body></html>
+
 
 
 
