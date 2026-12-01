@@ -63,18 +63,13 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-detail-table td,.benchmark-detail-table th{padding:5px 3px;text-align:right;border-bottom:1px solid #273247}
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
-#app[data-live-first] #workspace>:not(#feed-slot),#app[data-live-first] #workspace-nav,#app[data-live-first] #dsel,#app[data-live-first] .foot,#app[data-live-first]>details{display:none!important}
-#app:not([data-live-first]) #open-close{display:none}
 </style><link rel="stylesheet" href="workspace.css?v=20261013-desktop1"></head><body>
-<section id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
+<div id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
 <div style="font-size:17px;font-weight:700">AI 6-Layer Daily</div>
-<div id="lockmsg" role="status">正在開啟私人報告…</div>
-<button id="retry-unlock" hidden>重新載入報告</button>
-<label id="restore-option" hidden>用通行密鑰還原裝置 <input id="restore-file" type="file" accept=".json"></label></section>
+<input id="pw" type="password" placeholder="Enter passcode" autocomplete="current-password">
+<button onclick="unlock()">Unlock</button><div id="lockmsg"></div></div>
 <div id="app" style="display:none">
 <header id="app-header">
-<button id="open-close" type="button">開啟完整收市分析</button>
-<div id="stored-session" role="status" class="lab"></div>
 <div id="auto-update-status" class="lab" role="status" style="margin-bottom:6px"></div>
 <h1><span>AI 6-Layer Daily <small class="desktop-only workspace-edition">Market workspace</small></span><span style="display:flex;gap:6px;align-items:center"><label class="lab" for="dsel">收市歷史</label><select id="dsel" onchange="loadDay(this.value)"></select></span></h1>
 <div class="sub" id="sub"></div>
@@ -108,9 +103,11 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 <section id="history-section"><h2>Recent track</h2><div class="trend" id="trend"></div><div class="hist" id="hist"></div></section>
 </div>
 <div class="foot">Data patterns only — not investment advice · AES-256-GCM encrypted · <span class="e">E</span> = reported within past 24h · σ = intra-group dispersion · pos = (close−low)/(high−low)<br><span id="upd"></span></div>
-<details><summary>裝置復原</summary><button id="create-recovery">建立通行密鑰復原檔</button><span id="recovery-status" role="status"></span></details></div>
+</div>
 <script src="membership_guard.js?v=20261120-dated-release"></script>
 <script>
+const SALT=Uint8Array.from(atob("Z2A1ADsTMohzmPeJPEV/RQ=="),c=>c.charCodeAt(0));
+const ITER=310000;
 let KEY=null,D=null,mode="med",MAN=null,HIST=null,openG=null;
 let LEGACY_ARCHIVES=null;
 const GN={L1:"L1 Energy & Power",L2:"L2 Semiconductors",L3:"L3 AI Infrastructure",L4:"L4 Models",L5:"L5 Data & Security",L6:"L6 Applications",Q:"Q Quantum",SP:"SP Space",M:"M Miner→AI"};
@@ -135,114 +132,17 @@ function searchableTickers(){
  return groups.flat();
 }
 const short=(s,n=15)=>s.length>n?s.slice(0,n-1)+"…":s;
+async function deriveKey(pw){
+ const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
+ return crypto.subtle.deriveKey({name:"PBKDF2",salt:SALT,iterations:ITER,hash:"SHA-256"},km,{name:"AES-GCM",length:256},true,["decrypt"]);
+}
 async function dec(buf){const b=new Uint8Array(buf);
  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},KEY,b.slice(12));
  return JSON.parse(new TextDecoder().decode(pt));}
 async function fetchEnc(p){const r=await fetch(p+"?t="+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error(p);return dec(await r.arrayBuffer());}
-async function reportBytes(path,status,metadata){
- if(status)return initialReportBytes(path,status,metadata);
- const controller=new AbortController();
- let timer;
- const resetDeadline=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);};
- resetDeadline();
- try{
-  const response=await fetch(path,{cache:"no-cache",signal:controller.signal});
-  if(!response.ok)throw Error("HTTP "+response.status);
-  if(metadata)metadata.tag=response.headers.get("etag")||"";
-  const reader=response.body?.getReader();
-  if(!reader)return await response.arrayBuffer();
-  const chunks=[];let count=0;
-  for(;;){
-   const {done,value}=await reader.read();
-   if(done)break;
-   resetDeadline();chunks.push(value);count+=value.byteLength;
-   if(status)status("Downloading report · "+(count/1048576).toFixed(1)+" MB");
-  }
-  const bytes=new Uint8Array(count);let offset=0;
-  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  return bytes.buffer;
- }finally{clearTimeout(timer);}
-}
-async function readReportPart(path,start,end,tag){
- const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),20000);
- try{
-  const headers={Range:"bytes="+start+"-"+end};
-  if(tag)headers["If-Range"]=tag;
-  const response=await fetch(path,{headers,cache:"no-store",signal:ctrl.signal});
-  if(!response.ok)throw Error("HTTP "+response.status);
-  const bytes=new Uint8Array(await response.arrayBuffer());
-  return {bytes,status:response.status,range:response.headers.get("Content-Range"),tag:response.headers.get("ETag")};
- }finally{clearTimeout(timer);}
-}
-async function initialReportBytes(path,status,metadata){
- const step=512*1024;
- let start=0,result,tag;
- do{
-  let part;
-  try{part=await readReportPart(path,start,start+step-1,tag);}
-  catch(e){part=await readReportPart(path,start,start+step-1,tag);}
-  if(part.status===200){if(metadata)metadata.tag=part.tag;return part.bytes.buffer;}
-  const m=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(part.range||"");
-  if(part.status!==206||!m||+m[1]!==start||+m[2]!==start+part.bytes.length-1||!part.bytes.length||+m[2]>=+m[3]||+m[3]>128*1024*1024)throw Error("Invalid report range");
-  if(!result){result=new Uint8Array(+m[3]);tag=part.tag;}
-  if(part.tag!==tag||+m[3]!==result.length)throw Error("Report changed during transfer");
-  result.set(part.bytes,start);start+=part.bytes.length;
-  status("下載報告 "+Math.round(100*start/result.length)+"%");
- }while(start<result.length);
- if(metadata)metadata.tag=tag;
- return result.buffer;
-}
-async function latestArchivePath(){
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
- try{
-  const r=await fetch("manifest.json",{cache:"no-cache",signal:controller.signal});
-  if(!r.ok)throw Error("Report list unavailable");
-  const m=await r.json(),day=m.updated?.replaceAll("-","");
-  if(!/^\d{8}$/.test(day)||!m.dates.includes(day))throw Error("Invalid report date");
-  return "data/"+day+".enc";
- }finally{clearTimeout(timer);}
-}
-async function verifiedPayload(p,status){
- const latest=p==="latest.enc",metadata={};
- let bytes;
- try{bytes=await reportBytes(p,status,metadata);}
- catch(error){
-  if(p!=="latest.enc"||!status)throw error;
-  status("Trying the dated copy…");
-  p=await latestArchivePath();
-  bytes=await reportBytes(p,status);
- }
- const data=await verifyBytes(p,bytes,status);
- if(latest)await rememberReport(bytes,data,metadata.tag);
- return data;
-}
-const reportSlot="device-snapshot/latest.enc";
-let reportStored=false,displayedTag="",latestDate="",refreshing=false,viewingHistory=false;
-async function rememberReport(bytes,data,tag){
- displayedTag=tag||"";latestDate=data.date;
- try{
-  const cache=await caches.open("ai-daily-verified-v1");
-  await cache.put(reportSlot,new Response(bytes,{headers:{"X-Report-ETag":displayedTag}}));
-  reportStored=true;return true;
- }catch(e){reportStored=false;return false;}
-}
-async function savedReport(){
- try{
-  const cache=await caches.open("ai-daily-verified-v1");
-  const response=await cache.match(reportSlot);
-  if(response){
-   const data=await verifyBytes("latest.enc",await response.arrayBuffer());
-   reportStored=true;displayedTag=response.headers.get("X-Report-ETag")||"";latestDate=data.date;
-   return data;
-  }
- }catch(e){}
- return null;
-}
-async function verifyBytes(p,bytes,status){
- if(status)status("Decrypting report…");
- const data=await dec(bytes),guard=window.AIDailyMembershipGuard;
- if(status)status("Checking report membership and indices…");
- if(p.startsWith("data/")&&p!=="data/"+data.date.replaceAll("-","")+".enc")throw Error("Report date differs");
+async function verifiedPayload(p){
+ const response=await fetch(p+'?t='+Date.now(),{cache:'no-store'});if(!response.ok)throw Error(p);
+ const bytes=await response.arrayBuffer(),data=await dec(bytes),guard=window.AIDailyMembershipGuard;
  if(!guard)throw Error('Membership guard unavailable');
  if(p.startsWith('data/')&&data.date<'2026-11-09'){
   if(!LEGACY_ARCHIVES)LEGACY_ARCHIVES=await fetchEnc('archives/legacy-before-20261109.enc');
@@ -260,88 +160,25 @@ async function verifyBytes(p,bytes,status){
  guard.formalIndex(data);
  return data;
 }
-let unlocking=false;
 async function unlock(){
- if(unlocking)return;
- unlocking=true;
- const msg=document.getElementById("lockmsg"),retry=document.getElementById("retry-unlock"),restore=document.getElementById("restore-option");
- retry.hidden=true;
- try{
-  const k=localStorage.getItem("k");
-  if(!k){msg.textContent="此裝置未獲授權。";restore.hidden=false;return;}
-  KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),"AES-GCM",true,["decrypt"]);
-  const app=document.getElementById("app");
-  app.setAttribute("data-live-first","");
-  app.style.display="block";
-  document.getElementById("lock").style.display="none";
-  window.MassiveLive?.startDevice();
-  const local=await savedReport();
-  if(local){boot(local);queueMicrotask(refreshLatest);}
- }catch(e){
-  KEY=null;
-  retry.hidden=false;restore.hidden=false;
-  msg.textContent="暫時未能開啟報告 · "+(e.name==="AbortError"?"下載逾時":e.message);
- }finally{unlocking=false;}
+ const pw=document.getElementById("pw").value.trim().toUpperCase();
+ document.getElementById("lockmsg").textContent="";
+ try{KEY=await deriveKey(pw);await boot();
+  const raw=await crypto.subtle.exportKey("raw",KEY);
+  try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
+ }catch(e){document.getElementById("lockmsg").textContent="Wrong passcode or data unavailable";KEY=null;}
 }
-const encode64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
-const decode64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-const randomBytes=n=>crypto.getRandomValues(new Uint8Array(n));
-async function recoveryKey(id,salt){
- const assertion=await navigator.credentials.get({publicKey:{challenge:randomBytes(32),allowCredentials:[{id,type:"public-key"}],userVerification:"required",extensions:{prf:{eval:{first:salt}}}}});
- const secret=assertion?.getClientExtensionResults().prf?.results?.first;
- if(!secret)throw Error("此通行密鑰未支援加密復原檔");
- return crypto.subtle.importKey("raw",secret,"AES-GCM",false,["wrapKey","unwrapKey"]);
-}
-async function createRecovery(){
- const status=document.getElementById("recovery-status");
- try{
-  if(!D||!KEY)throw Error("請先開啟已驗證報告");
-  const salt=randomBytes(32),iv=randomBytes(12);
-  const cred=await navigator.credentials.create({publicKey:{challenge:randomBytes(32),rp:{name:"AI Daily"},user:{id:randomBytes(32),name:"AI Daily owner",displayName:"AI Daily owner"},pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],authenticatorSelection:{residentKey:"required",userVerification:"required"},extensions:{prf:{}}}});
-  const key=await recoveryKey(cred.rawId,salt);
-  const wrapped=await crypto.subtle.wrapKey("raw",KEY,key,{name:"AES-GCM",iv});
-  const file={format:"ai-daily-passkey-v1",id:encode64(cred.rawId),salt:encode64(salt),iv:encode64(iv),wrapped:encode64(wrapped)};
-  const a=document.createElement("a");a.download="AI-Daily-Recovery.json";a.href=URL.createObjectURL(new Blob([JSON.stringify(file)],{type:"application/json"}));a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),60000);status.textContent="請保存復原檔，並保留配對嘅通行密鑰。";
- }catch(e){status.textContent=e.message;}
-}
-async function restoreDevice(file){
- if(!file||unlocking)return;
- const msg=document.getElementById("lockmsg");
- unlocking=true;
- const previous=KEY;
- try{
-  if(file.size>8192)throw Error("復原檔格式錯誤");
-  const f=JSON.parse(await file.text());
-  if(f.format!=="ai-daily-passkey-v1")throw Error("復原檔格式錯誤");
-  const key=await recoveryKey(decode64(f.id),decode64(f.salt));
-  KEY=await crypto.subtle.unwrapKey("raw",decode64(f.wrapped),key,{name:"AES-GCM",iv:decode64(f.iv)},"AES-GCM",true,["decrypt"]);
-  const data=await verifiedPayload("latest.enc",v=>{msg.textContent=v;});
-  localStorage.setItem("k",encode64(await crypto.subtle.exportKey("raw",KEY)));boot(data);
- }catch(e){KEY=previous;msg.textContent="未能還原裝置 · "+e.message;}
- finally{unlocking=false;document.getElementById("restore-file").value="";}
-}
-async function openClosingReport(){
- const button=document.getElementById("open-close"),note=document.getElementById("stored-session");
- if(!KEY||button.disabled)return;
- button.disabled=true;
- try{boot(await verifiedPayload("latest.enc",v=>{note.textContent=v;}));}
- catch(e){note.textContent="收市分析未能載入 · "+e.message;}
- finally{button.disabled=false;}
-}
-function boot(data){
- document.getElementById("app").removeAttribute("data-live-first");
- D=data;
- document.getElementById("stored-session").textContent="報告日期 "+data.date+(reportStored?"":" · 此裝置未能儲存離線副本");
+async function tryCache(){const k=localStorage.getItem("k");if(!k)return;
+ try{KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),{name:"AES-GCM"},true,["decrypt"]);await boot();}
+ catch(e){KEY=null;document.getElementById("lockmsg").textContent="Saved unlock temporarily unavailable. Please retry when connected.";}}
+async function boot(){
+ D=await verifiedPayload("latest.enc");
  document.getElementById("lock").style.display="none";
  document.getElementById("app").style.display="block";
  SER=null;LASTC=null;openG=null;render();
  if(window.AIAutomationStatus)window.AIAutomationStatus();
  if(window.AIReportsRefresh)window.AIReportsRefresh();
  if(window.AIResearchRefresh)window.AIResearchRefresh();
- hydrateReportExtras();
-}
-async function hydrateReportExtras(){
  try{MAN=await (await fetch("manifest.json?t="+Date.now())).json();
   const s=document.getElementById("dsel");
   s.innerHTML=MAN.dates.slice().reverse().map(d=>`<option value="${d}">${d.slice(4,6)}/${d.slice(6,8)}</option>`).join("");
@@ -349,28 +186,17 @@ async function hydrateReportExtras(){
  try{HIST=await fetchEnc("history.enc");renderHist();}catch(e){}
 }
 async function refreshLatest(){
- if(unlocking||refreshing||!KEY||!D)return;
- refreshing=true;
- const current=D,note=document.getElementById("stored-session");
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
- try{
-  const r=await fetch("latest.enc",{method:"HEAD",cache:"no-cache",signal:controller.signal});
-  if(!r.ok)throw Error("Report check failed");
-  const tag=r.headers.get("etag");
-  if(!tag||tag!==displayedTag){
-   const fresh=await verifiedPayload("latest.enc");
-   if(current===D&&!viewingHistory&&current.date<=fresh.date)boot(fresh);
-  }
-  if(D.date===latestDate)note.textContent="報告日期 "+D.date+" · 已核對更新";
- }catch(e){note.textContent="顯示已驗證報告 "+D.date+" · 暫未能核對更新";}
- finally{clearTimeout(timer);refreshing=false;}
+ if(!KEY)return;
+ try{const r=await fetch("manifest.json?t="+Date.now(),{cache:"no-store"});if(!r.ok)return;const m=await r.json();
+ if(m.updated&&m.updated!==MAN?.updated){await boot();}
+ }catch(e){/* Preserve the last displayed data and saved key on network failure. */}
 }
 let lastForegroundCheck=0;
 function checkOnReturn(){if(document.visibilityState!=="visible"||Date.now()-lastForegroundCheck<30000)return;lastForegroundCheck=Date.now();refreshLatest();}
 document.addEventListener("visibilitychange",checkOnReturn);
 window.addEventListener("pageshow",checkOnReturn);
 window.addEventListener("online",checkOnReturn);
-async function loadDay(d){viewingHistory=d!==latestDate.replaceAll("-","");try{D=await verifiedPayload("data/"+d+".enc");openG=null;LASTC=null;closeDetail();document.getElementById("q").value="";window.AppWorkspace?.onDayChange();render();}catch(e){document.getElementById('auto-update-status').textContent='該日資料未通過核對；保留目前已驗證資料。';}}
+async function loadDay(d){try{D=await verifiedPayload("data/"+d+".enc");openG=null;LASTC=null;closeDetail();document.getElementById("q").value="";window.AppWorkspace?.onDayChange();render();}catch(e){document.getElementById('auto-update-status').textContent='該日資料未通過核對；保留目前已驗證資料。';}}
 function spark(seq,w=120,h=26){
  if(!seq||seq.length<2)return"";
  const vs=seq.map(p=>p.v!==undefined?p.v:p);
@@ -784,13 +610,8 @@ async function showAdv(){
   <div class="lab" style="margin-top:6px">Share of the universe names that closed up on the day. ≥70% = broad advance; ≤30% = broad decline; the zone between is where rotation and index-vs-army splits live. Divergence to watch: index up while advancers <50% = narrow leadership.</div>
   <div style="font-size:13px;margin:6px 0">Today: <b>${D.stats.up}%</b></div>${chart}`);
 }
-document.getElementById("open-close").addEventListener("click",openClosingReport);
-document.getElementById("retry-unlock").addEventListener("click",unlock);
-document.getElementById("create-recovery").addEventListener("click",createRecovery);
-document.getElementById("restore-file").addEventListener("change",e=>restoreDevice(e.target.files[0]));
-window.addEventListener("online",()=>{if(!KEY)unlock();});
-unlock();
-if("serviceWorker" in navigator)navigator.serviceWorker.register("./startup-worker.js").catch(()=>{});
+document.getElementById("pw").addEventListener("keydown",e=>{if(e.key==="Enter")unlock()});
+tryCache();
 </script>
 <script defer src="workspace.js?v=20261120-dated-release"></script>
 <script defer src="mobile_update.js?v=20261110-production318"></script>
@@ -847,9 +668,8 @@ if("serviceWorker" in navigator)navigator.serviceWorker.register("./startup-work
 
 </script>
 <script defer src="massive_live_core.js?v=20261024-layer-close1"></script>
-<script defer src="massive_live.js?v=20261201-live-first"></script>
+<script defer src="massive_live.js?v=20261120-dated-release"></script>
 </body></html>
-
 
 
 

@@ -14,13 +14,7 @@
   const benchmarkNames={SPY:'S&P 500 · 標普500',QQQ:'Nasdaq-100 · 納指100',DIA:'Dow Jones · 道指',IWM:'Russell 2000 · 小型股',SOXX:'Semiconductors · 半導體',RSP:'S&P 500 · 等權標普'};
   function node(tag,value,className) {const e=document.createElement(tag);if(value!=null)e.textContent=value;if(className)e.className=className;return e;}
   function message(phase,detail='') {state.phase=phase;state.detail=detail;paint();}
-  function overlayMembers(){
-    if(!state.latest && state.baseline){
-      const b=state.baseline;
-      if(b.next_session!==C.day(Date.now())&&b.closing_members)return Object.fromEntries(Object.entries(b.closing_members).map(([g,ts])=>[g,ts.map(t=>({t}))]));
-      return Object.fromEntries(Object.entries(b.layers).map(([g,l])=>[g,l.members.map(t=>({t}))]));
-    }
-    return window.AIDailyMembershipGuard?.overlayMembers(state.latest,state.baseline,C.day(Date.now()))||state.latest?.members||{};}
+  function overlayMembers(){return window.AIDailyMembershipGuard?.overlayMembers(state.latest,state.baseline,C.day(Date.now()))||state.latest?.members||{};}
   function transitionRoster(packet){
     const b=state.baseline;
     if(!packet||packet.date!==state.latest?.date||b?.asof!==packet.date||
@@ -67,7 +61,7 @@
       const manifest=b.membership_manifest;
       try {
         await window.AIDailyMembershipGuard.baseline(b,manifest,crypto);
-        if(state.latest)window.AIDailyMembershipGuard.liveIndex(state.latest,b);state.indexError=null;
+        window.AIDailyMembershipGuard.liveIndex(state.latest,b);state.indexError=null;
       }
       catch(error){state.baseline=null;state.factors=null;state.indexError=error.message;throw error;}
       if(g!==state.generation)return;
@@ -85,12 +79,6 @@
   async function refresh(g) {
     if(!state.key||g!==state.generation||refreshGeneration===g)return;
     refreshGeneration=g;
-    if(!state.latest&&!state.baseline){
-      const query=encodeURIComponent(symbols().join(','));
-      api('/v2/snapshot/locale/us/markets/stocks/tickers?include_otc=false&tickers='+query,g).then(value=>{
-        if(g===state.generation&&Array.isArray(value.tickers)){state.book.snapshot(value.tickers,Date.now());paint();}
-      }).catch(()=>{});
-    }
     await loadBaseline(g);
     if(g!==state.generation){refreshGeneration=null;return;}
     const ts=symbols();let warnings=[];
@@ -528,7 +516,7 @@
     panel(`<div data-benchmark-detail="${t}"><b>${benchmarkNames[t]} · ${t}</b><div class="lab" style="margin-top:6px">${descriptions[t]} 價格單位為美元／ETF 股。</div>${summary}${benchmarkChart(rows)}${table}<div class="lab" style="margin-top:8px">均線與距離使用各日正式收市資料；少於200個交易日或資料未齊時顯示「—」。歷史只顯示至所選日期 ${date}。</div>${legacyChart}</div>`);
   }
   function paint() {
-    if(!started)return;
+    if(!started||!state.latest)return;
     const now=Date.now(),market=state.market;
     const marketFresh=market&&Math.abs(now-Date.parse(market.serverTime))<180000;
     const active=marketFresh&&(market.market==='open'||market.earlyHours||market.afterHours);
@@ -538,17 +526,6 @@
     if(statusEl.textContent!==status)statusEl.textContent=status;
     const rows=[...state.book.rows.values()],fresh=rows.filter(r=>r.priceAt&&now-r.priceAt<120000&&C.day(r.priceAt)===C.day(now)).length;
     feedEl.textContent=`${rows.filter(r=>C.displayed(r)?.price).length}/${state.book.symbols.size} 價格 · ${C.transport(state,now)}${state.lastReceivedAt?' · 最後收數 '+clock(state.lastReceivedAt):''} · ${active?fresh+' 個近兩分鐘有合資格成交':'顯示最後可用行情'} · 每秒自動更新畫面，毋須手動刷新`;
-    if(!state.latest){
-      const box=cardEl.querySelector('[data-live-benchmarks]');
-      const query=cardEl.querySelector('[data-live-search]').value.trim().toUpperCase();
-      const list=cardEl.querySelector('[data-price-details]').open?symbols().filter(t=>t.includes(query)):Object.keys(benchmarkNames);
-      const target=cardEl.querySelector('[data-price-details]').open?tableEl:box;
-      if(target!==box)box.textContent="";
-      target.replaceChildren(...list.map(t=>node('div',t+' · '+priceLine(t,now),'lab')));
-      cardEl.querySelector('[data-layer-details]').hidden=true;
-      return;
-    }
-    cardEl.querySelector('[data-layer-details]').hidden=false;
     const historical=typeof D!=='undefined'&&D&&D.date!==state.latest.date;
     const hk=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
     document.getElementById('session-clock').textContent=`香港日期 ${hk} · 美東日期 ${C.day(now)} · ${session} · 最新收市資料 ${state.latest.date}（收市歷史不等於今日盤中）`;
@@ -622,8 +599,8 @@
     else if(started){await loadBaseline();paint();}
   }
   async function mount() {
-    if(started||typeof KEY==='undefined'||!KEY)return;
-    started=true;state.latest=D||null;lastPacketDate=D?.date||'';lastPacketRevision=D?.indexRevision||'';state.book=new C.Book(symbols());
+    if(started||typeof D==='undefined'||!D||typeof KEY==='undefined'||!KEY)return;
+    started=true;state.latest=D;lastPacketDate=D.date;lastPacketRevision=D.indexRevision||'';state.book=new C.Book(symbols());
     const css=node('style','.massive-price-row{display:grid;grid-template-columns:70px minmax(0,1fr);gap:3px 8px;padding:7px 0;border-bottom:1px solid #2a3448;font-size:12px}.massive-price-row small{grid-column:2;overflow-wrap:anywhere;color:#8a93a6}.massive-price-row button{align-self:start}.massive-live{min-width:0;max-width:100%;overflow-wrap:anywhere}.massive-live .lab{overflow-wrap:anywhere;min-width:0}.massive-live summary{cursor:pointer;padding:7px 0}.massive-live input{max-width:100%;box-sizing:border-box;font-size:16px}.live-quote,.mchip .live-quote{display:block;color:#83bae9;font-size:13px;font-weight:600;margin-top:3px}.massive-live-controls{display:flex;flex-wrap:wrap;gap:7px;margin:7px 0}');document.head.append(css);
     cardEl=node('section',null,'card massive-live');cardEl.id='massive-live';
     document.head.append(node('style','@keyframes tickUp{from{background:#19653e}to{background:transparent}}@keyframes tickDown{from{background:#7d2828}to{background:transparent}}.tick-up{animation:tickUp .8s}.tick-down{animation:tickDown .8s}[data-intraday]{border:1px solid #32415a;border-radius:8px;padding:10px;margin:10px 0;overflow-wrap:anywhere}[data-live-layer]{padding:4px 12px;font-size:12px}'));
@@ -661,7 +638,7 @@
     paintTimer=setInterval(paint,1000);state.key=await restoreKey();setup.open=!state.key;
     if(state.key)await start();else {message('未連接','呢部裝置未載入 Massive key；請在下方連接，唔使重新訂閱。');await loadBaseline();paint();}
   }
-  window.MassiveLive={startDevice:mount,packetChanged:packet=>{mount().then(()=>packetChanged(packet));},paint,stop,paintRankings,showBenchmark,transitionRoster,rankingRoster,
+  window.MassiveLive={packetChanged:packet=>{mount().then(()=>packetChanged(packet));},paint,stop,paintRankings,showBenchmark,transitionRoster,rankingRoster,
     toggleStats:()=>{statsView=statsView==='live'?'close':'live';paint();},
     toggleRankings:()=>{rankingView=rankingView==='live'?'close':'live';paint();}};
   document.addEventListener('visibilitychange',()=>{if(document.hidden&&state.enabled)stop('背景暫停','返回 App 後自動重新連線。');else if(!document.hidden&&state.key&&state.enabled)start();});
@@ -669,7 +646,7 @@
   window.addEventListener('pageshow',e=>{if(e.persisted&&state.key&&state.enabled)start();});
   window.addEventListener('offline',()=>stop('離線','保留最後報價及時間。'));
   window.addEventListener('online',()=>{if(state.key&&state.enabled)start();});
-  const probe=setInterval(()=>{if(typeof KEY!=='undefined'&&KEY){clearInterval(probe);mount();}},500);
+  const probe=setInterval(()=>{if(typeof D!=='undefined'&&D&&typeof KEY!=='undefined'&&KEY){clearInterval(probe);mount();}},500);
 })();
 
 
