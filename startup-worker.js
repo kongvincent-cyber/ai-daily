@@ -1,7 +1,9 @@
 // Cache the public app shell. Encrypted report persistence is handled after validation by the app.
-const shellCache = "ai-daily-shell-v2";
+const shellCache = "ai-daily-shell-live-first-v3";
 const base = new URL("./", self.location.href);
 const entry = new URL("index.html", base).href;
+const migration = new URL("index.html?app-update=live-first-1", base).href;
+const isLiveShell = html => html.includes("window.MassiveLive?.startDevice()");
 const allowed = new Set([
   "membership_guard.js", "workspace.js", "mobile_update.js", "automation_setup.js",
   "layer_bars_tab.js", "layer_bars_glue.js", "research_indexes.js", "massive_live_core.js",
@@ -11,9 +13,10 @@ const allowed = new Set([
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(shellCache);
-    const page = await fetch(entry, {cache: "reload"});
+    const page = await fetch(migration, {cache: "reload"});
     if (!page.ok) throw Error("App shell unavailable");
     const html = await page.clone().text();
+    if (!isLiveShell(html)) throw Error("Current app entry unavailable");
     const assets = new Set();
     for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
       const url = new URL(match[1], base);
@@ -24,7 +27,18 @@ self.addEventListener("install", event => {
     await self.skipWaiting();
   })());
 });
-self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    await self.clients.claim();
+    const windows = await self.clients.matchAll({type:"window"});
+    await Promise.allSettled(windows.map(client => {
+      const u = new URL(client.url);
+      if (u.origin === base.origin && [base.pathname,new URL(entry).pathname].includes(u.pathname) && u.href !== migration) {
+        return client.navigate(migration);
+      }
+    }));
+  })());
+});
 self.addEventListener("fetch", event => {
   const request = event.request, url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== base.origin) return;
@@ -35,6 +49,7 @@ self.addEventListener("fetch", event => {
   const cached = cache.then(c => c.match(slot));
   const update = fetch(request, {cache: "no-cache"}).then(async response => {
     if (!response.ok) throw Error("Shell refresh failed");
+    if (home && !isLiveShell(await response.clone().text())) throw Error("Stale entry");
     await (await cache).put(slot, response.clone());
     return response;
   });
