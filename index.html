@@ -140,9 +140,49 @@ async function dec(buf){const b=new Uint8Array(buf);
  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},KEY,b.slice(12));
  return JSON.parse(new TextDecoder().decode(pt));}
 async function fetchEnc(p){const r=await fetch(p+"?t="+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error(p);return dec(await r.arrayBuffer());}
-async function verifiedPayload(p){
- const response=await fetch(p+'?t='+Date.now(),{cache:'no-store'});if(!response.ok)throw Error(p);
- const bytes=await response.arrayBuffer(),data=await dec(bytes),guard=window.AIDailyMembershipGuard;
+async function reportBytes(path,status){
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),45000);
+ try{
+  const response=await fetch(path,{cache:"no-cache",signal:controller.signal});
+  if(!response.ok)throw Error("HTTP "+response.status);
+  const reader=response.body?.getReader();
+  if(!reader)return await response.arrayBuffer();
+  const chunks=[];let count=0;
+  for(;;){
+   const {done,value}=await reader.read();
+   if(done)break;
+   chunks.push(value);count+=value.byteLength;
+   if(status)status("Downloading report · "+(count/1048576).toFixed(1)+" MB");
+  }
+  const bytes=new Uint8Array(count);let offset=0;
+  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  return bytes.buffer;
+ }finally{clearTimeout(timer);}
+}
+async function latestArchivePath(){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+ try{
+  const r=await fetch("manifest.json",{cache:"no-cache",signal:controller.signal});
+  if(!r.ok)throw Error("Report list unavailable");
+  const m=await r.json(),day=m.updated?.replaceAll("-","");
+  if(!/^\d{8}$/.test(day)||!m.dates.includes(day))throw Error("Invalid report date");
+  return "data/"+day+".enc";
+ }finally{clearTimeout(timer);}
+}
+async function verifiedPayload(p,status){
+ let bytes;
+ try{bytes=await reportBytes(p,status);}
+ catch(error){
+  if(p!=="latest.enc"||!status)throw error;
+  status("Trying the dated copy…");
+  p=await latestArchivePath();
+  bytes=await reportBytes(p,status);
+ }
+ if(status)status("Decrypting report…");
+ const data=await dec(bytes),guard=window.AIDailyMembershipGuard;
+ if(status)status("Checking report membership and indices…");
+ if(p.startsWith("data/")&&p!=="data/"+data.date.replaceAll("-","")+".enc")throw Error("Report date differs");
  if(!guard)throw Error('Membership guard unavailable');
  if(p.startsWith('data/')&&data.date<'2026-11-09'){
   if(!LEGACY_ARCHIVES)LEGACY_ARCHIVES=await fetchEnc('archives/legacy-before-20261109.enc');
@@ -179,7 +219,7 @@ async function unlock(saved=false){
    KEY=await deriveKey(pw.value.trim().toUpperCase());
   }
   msg.textContent="Opening encrypted report…";
-  const data=await verifiedPayload("latest.enc");
+  const data=await verifiedPayload("latest.enc",value=>{msg.textContent=value;});
   if(!saved){
    const raw=await crypto.subtle.exportKey("raw",KEY);
    try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
@@ -187,7 +227,8 @@ async function unlock(saved=false){
   await boot(data);
  }catch(e){
   KEY=null;
-  msg.textContent=saved?"Saved unlock could not open the report. Retry when connected.":"Could not open the report. Check the passcode and connection.";
+  const stage=msg.textContent;
+  msg.textContent=stage.startsWith("Checking")?"Report validation failed: "+e.message:stage.startsWith("Decrypting")?"This key could not decrypt the downloaded report.":"Report could not open ("+stage+"). "+(e.name==="AbortError"?"Download timed out.":e.message);
  }finally{unlocking=false;}
 }
 async function boot(data){
@@ -205,7 +246,7 @@ async function boot(data){
  try{HIST=await fetchEnc("history.enc");renderHist();}catch(e){}
 }
 async function refreshLatest(){
- if(!KEY)return;
+ if(unlocking||!KEY||!D)return;
  try{const r=await fetch("manifest.json?t="+Date.now(),{cache:"no-store"});if(!r.ok)return;const m=await r.json();
  if(m.updated&&m.updated!==MAN?.updated){await boot();}
  }catch(e){/* Preserve the last displayed data and saved key on network failure. */}
