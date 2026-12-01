@@ -1,5 +1,5 @@
 // Cache the public app shell. Encrypted report persistence is handled after validation by the app.
-const shellCache = "ai-daily-shell-v1";
+const shellCache = "ai-daily-shell-v2";
 const base = new URL("./", self.location.href);
 const entry = new URL("index.html", base).href;
 const allowed = new Set([
@@ -39,5 +39,11 @@ self.addEventListener("fetch", event => {
     return response;
   });
   event.waitUntil(update.then(() => {}, () => {}));
-  event.respondWith(cached.then(response => response || update));
+  if (home) {
+    const fallback = cached.then(response => response || update);
+    const delay = new Promise(resolve => setTimeout(resolve, 1200)).then(() => fallback);
+    event.respondWith(Promise.race([update.catch(() => fallback), delay]));
+  } else {
+    event.respondWith(cached.then(response => response || update));
+  }
 });

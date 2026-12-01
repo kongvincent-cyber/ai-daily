@@ -43,7 +43,6 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 #lock{position:fixed;inset:0;background:#0e1117;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:30px;z-index:9}
 #lock input{background:#161b26;border:1px solid #2a3448;border-radius:10px;color:#fff;font-size:17px;padding:12px 14px;width:100%;max-width:320px;text-align:center;letter-spacing:1px}
 #lock button{font-size:15px;padding:10px 26px;background:#24437a;color:#fff;border:none;border-radius:10px}
-#lock[data-saved] #pw,#lock[data-saved] button[type=submit]{display:none}
 #lockmsg{color:#ff7a6b;font-size:13px;min-height:18px}
 .hist{display:flex;gap:10px;overflow-x:auto;padding:4px 0}
 .hcard{min-width:104px;background:#161b26;border:1px solid #232c3d;border-radius:10px;padding:8px 10px;font-size:11px;color:#8a93a6}
@@ -65,10 +64,11 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
 </style><link rel="stylesheet" href="workspace.css?v=20261013-desktop1"></head><body>
-<form id="lock" data-saved><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
+<section id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
 <div style="font-size:17px;font-weight:700">AI 6-Layer Daily</div>
-<input id="pw" name="password" type="password" placeholder="Enter passcode" autocomplete="current-password">
-<button type="submit">Unlock</button><button type="button" id="retry-unlock" hidden>Retry saved unlock</button><div id="lockmsg" role="status"></div></form>
+<div id="lockmsg" role="status">正在開啟私人報告…</div>
+<button id="retry-unlock" hidden>重新載入報告</button>
+<label id="restore-option" hidden>用通行密鑰還原裝置 <input id="restore-file" type="file" accept=".json"></label></section>
 <div id="app" style="display:none">
 <header id="app-header">
 <div id="stored-session" role="status" class="lab"></div>
@@ -105,11 +105,9 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 <section id="history-section"><h2>Recent track</h2><div class="trend" id="trend"></div><div class="hist" id="hist"></div></section>
 </div>
 <div class="foot">Data patterns only — not investment advice · AES-256-GCM encrypted · <span class="e">E</span> = reported within past 24h · σ = intra-group dispersion · pos = (close−low)/(high−low)<br><span id="upd"></span></div>
-</div>
+<details><summary>裝置復原</summary><button id="create-recovery">建立通行密鑰復原檔</button><span id="recovery-status" role="status"></span></details></div>
 <script src="membership_guard.js?v=20261120-dated-release"></script>
 <script>
-const SALT=Uint8Array.from(atob("Z2A1ADsTMohzmPeJPEV/RQ=="),c=>c.charCodeAt(0));
-const ITER=310000;
 let KEY=null,D=null,mode="med",MAN=null,HIST=null,openG=null;
 let LEGACY_ARCHIVES=null;
 const GN={L1:"L1 Energy & Power",L2:"L2 Semiconductors",L3:"L3 AI Infrastructure",L4:"L4 Models",L5:"L5 Data & Security",L6:"L6 Applications",Q:"Q Quantum",SP:"SP Space",M:"M Miner→AI"};
@@ -134,15 +132,12 @@ function searchableTickers(){
  return groups.flat();
 }
 const short=(s,n=15)=>s.length>n?s.slice(0,n-1)+"…":s;
-async function deriveKey(pw){
- const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
- return crypto.subtle.deriveKey({name:"PBKDF2",salt:SALT,iterations:ITER,hash:"SHA-256"},km,{name:"AES-GCM",length:256},true,["decrypt"]);
-}
 async function dec(buf){const b=new Uint8Array(buf);
  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},KEY,b.slice(12));
  return JSON.parse(new TextDecoder().decode(pt));}
 async function fetchEnc(p){const r=await fetch(p+"?t="+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error(p);return dec(await r.arrayBuffer());}
 async function reportBytes(path,status,metadata){
+ if(status)return initialReportBytes(path,status,metadata);
  const controller=new AbortController();
  let timer;
  const resetDeadline=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(),45000);};
@@ -164,6 +159,35 @@ async function reportBytes(path,status,metadata){
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
   return bytes.buffer;
  }finally{clearTimeout(timer);}
+}
+async function readReportPart(path,start,end,tag){
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),20000);
+ try{
+  const headers={Range:"bytes="+start+"-"+end};
+  if(tag)headers["If-Range"]=tag;
+  const response=await fetch(path,{headers,cache:"no-store",signal:ctrl.signal});
+  if(!response.ok)throw Error("HTTP "+response.status);
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  return {bytes,status:response.status,range:response.headers.get("Content-Range"),tag:response.headers.get("ETag")};
+ }finally{clearTimeout(timer);}
+}
+async function initialReportBytes(path,status,metadata){
+ const step=512*1024;
+ let start=0,result,tag;
+ do{
+  let part;
+  try{part=await readReportPart(path,start,start+step-1,tag);}
+  catch(e){part=await readReportPart(path,start,start+step-1,tag);}
+  if(part.status===200){if(metadata)metadata.tag=part.tag;return part.bytes.buffer;}
+  const m=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(part.range||"");
+  if(part.status!==206||!m||+m[1]!==start||+m[2]!==start+part.bytes.length-1||!part.bytes.length||+m[2]>=+m[3]||+m[3]>128*1024*1024)throw Error("Invalid report range");
+  if(!result){result=new Uint8Array(+m[3]);tag=part.tag;}
+  if(part.tag!==tag||+m[3]!==result.length)throw Error("Report changed during transfer");
+  result.set(part.bytes,start);start+=part.bytes.length;
+  status("下載報告 "+Math.round(100*start/result.length)+"%");
+ }while(start<result.length);
+ if(metadata)metadata.tag=tag;
+ return result.buffer;
 }
 async function latestArchivePath(){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
@@ -241,39 +265,62 @@ async function verifyBytes(p,bytes,status){
  return data;
 }
 let unlocking=false;
-async function unlock(saved=false){
+async function unlock(){
  if(unlocking)return;
  unlocking=true;
- const msg=document.getElementById("lockmsg"),retry=document.getElementById("retry-unlock");
- const pw=document.getElementById("pw"),form=document.getElementById("lock");
+ const msg=document.getElementById("lockmsg"),retry=document.getElementById("retry-unlock"),restore=document.getElementById("restore-option");
+ retry.hidden=true;
  try{
-  if(saved){
-   let k;
-   try{k=localStorage.getItem("k");}
-   catch(e){form.removeAttribute("data-saved");msg.textContent="Device storage unavailable. Use Password AutoFill.";return;}
-   if(!k){form.removeAttribute("data-saved");msg.textContent="No saved unlock in this browser. Use Password AutoFill or open the original Home Screen app.";return;}
-   form.setAttribute("data-saved","");retry.hidden=true;
-   KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),{name:"AES-GCM"},true,["decrypt"]);
-  }else{
-   if(!pw.value.trim()){pw.focus();return;}
-   KEY=await deriveKey(pw.value.trim().toUpperCase());
-  }
-  msg.textContent="Opening encrypted report…";
-  const local=saved&&await savedReport();
+  const k=localStorage.getItem("k");
+  if(!k){msg.textContent="此裝置未獲授權。";restore.hidden=false;return;}
+  KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),"AES-GCM",true,["decrypt"]);
+  const local=await savedReport();
   const data=local||await verifiedPayload("latest.enc",value=>{msg.textContent=value;});
-  if(!saved){
-   const raw=await crypto.subtle.exportKey("raw",KEY);
-   try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
-  }
   boot(data);
   if(local)queueMicrotask(refreshLatest);
  }catch(e){
   KEY=null;
-  retry.hidden=!saved;
-  const stage=msg.textContent;
-  if(stage.startsWith("Decrypting")||!saved)form.removeAttribute("data-saved");
-  msg.textContent=stage.startsWith("Checking")?"Report validation failed: "+e.message:stage.startsWith("Decrypting")?"This key could not decrypt the downloaded report.":"Report could not open ("+stage+"). "+(e.name==="AbortError"?"Download timed out.":e.message);
+  retry.hidden=false;restore.hidden=false;
+  msg.textContent="暫時未能開啟報告 · "+(e.name==="AbortError"?"下載逾時":e.message);
  }finally{unlocking=false;}
+}
+const encode64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+const decode64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const randomBytes=n=>crypto.getRandomValues(new Uint8Array(n));
+async function recoveryKey(id,salt){
+ const assertion=await navigator.credentials.get({publicKey:{challenge:randomBytes(32),allowCredentials:[{id,type:"public-key"}],userVerification:"required",extensions:{prf:{eval:{first:salt}}}}});
+ const secret=assertion?.getClientExtensionResults().prf?.results?.first;
+ if(!secret)throw Error("此通行密鑰未支援加密復原檔");
+ return crypto.subtle.importKey("raw",secret,"AES-GCM",false,["wrapKey","unwrapKey"]);
+}
+async function createRecovery(){
+ const status=document.getElementById("recovery-status");
+ try{
+  if(!D||!KEY)throw Error("請先開啟已驗證報告");
+  const salt=randomBytes(32),iv=randomBytes(12);
+  const cred=await navigator.credentials.create({publicKey:{challenge:randomBytes(32),rp:{name:"AI Daily"},user:{id:randomBytes(32),name:"AI Daily owner",displayName:"AI Daily owner"},pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],authenticatorSelection:{residentKey:"required",userVerification:"required"},extensions:{prf:{}}}});
+  const key=await recoveryKey(cred.rawId,salt);
+  const wrapped=await crypto.subtle.wrapKey("raw",KEY,key,{name:"AES-GCM",iv});
+  const file={format:"ai-daily-passkey-v1",id:encode64(cred.rawId),salt:encode64(salt),iv:encode64(iv),wrapped:encode64(wrapped)};
+  const a=document.createElement("a");a.download="AI-Daily-Recovery.json";a.href=URL.createObjectURL(new Blob([JSON.stringify(file)],{type:"application/json"}));a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);status.textContent="請保存復原檔，並保留配對嘅通行密鑰。";
+ }catch(e){status.textContent=e.message;}
+}
+async function restoreDevice(file){
+ if(!file||unlocking)return;
+ const msg=document.getElementById("lockmsg");
+ unlocking=true;
+ const previous=KEY;
+ try{
+  if(file.size>8192)throw Error("復原檔格式錯誤");
+  const f=JSON.parse(await file.text());
+  if(f.format!=="ai-daily-passkey-v1")throw Error("復原檔格式錯誤");
+  const key=await recoveryKey(decode64(f.id),decode64(f.salt));
+  KEY=await crypto.subtle.unwrapKey("raw",decode64(f.wrapped),key,{name:"AES-GCM",iv:decode64(f.iv)},"AES-GCM",true,["decrypt"]);
+  const data=await verifiedPayload("latest.enc",v=>{msg.textContent=v;});
+  localStorage.setItem("k",encode64(await crypto.subtle.exportKey("raw",KEY)));boot(data);
+ }catch(e){KEY=previous;msg.textContent="未能還原裝置 · "+e.message;}
+ finally{unlocking=false;document.getElementById("restore-file").value="";}
 }
 function boot(data){
  D=data;
@@ -729,10 +776,11 @@ async function showAdv(){
   <div class="lab" style="margin-top:6px">Share of the universe names that closed up on the day. ≥70% = broad advance; ≤30% = broad decline; the zone between is where rotation and index-vs-army splits live. Divergence to watch: index up while advancers <50% = narrow leadership.</div>
   <div style="font-size:13px;margin:6px 0">Today: <b>${D.stats.up}%</b></div>${chart}`);
 }
-document.getElementById("lock").addEventListener("submit",e=>{e.preventDefault();unlock();});
-document.getElementById("retry-unlock").addEventListener("click",()=>unlock(true));
-window.addEventListener("online",()=>{if(!KEY)unlock(true);});
-unlock(true);
+document.getElementById("retry-unlock").addEventListener("click",unlock);
+document.getElementById("create-recovery").addEventListener("click",createRecovery);
+document.getElementById("restore-file").addEventListener("change",e=>restoreDevice(e.target.files[0]));
+window.addEventListener("online",()=>{if(!KEY)unlock();});
+unlock();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("./startup-worker.js").catch(()=>{});
 </script>
 <script defer src="workspace.js?v=20261120-dated-release"></script>
