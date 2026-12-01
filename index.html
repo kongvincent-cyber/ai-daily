@@ -160,10 +160,24 @@ async function verifiedPayload(p){
  guard.formalIndex(data);
  return data;
 }
+async function reportKeyForPasscode(password){
+ try{
+  const response=await fetch("passcode-access.json",{cache:"no-store"});
+  if(!response.ok)throw Error("Passcode configuration unavailable");
+  const envelope=await response.json();
+  if(envelope.version!==1)throw Error("Unknown passcode configuration");
+  const bytes=value=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
+  const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveKey"]);
+  const wrappingKey=await crypto.subtle.deriveKey({name:"PBKDF2",salt:bytes(envelope.salt),iterations:600000,hash:"SHA-256"},material,{name:"AES-KW",length:256},false,["unwrapKey"]);
+  return await crypto.subtle.unwrapKey("raw",bytes(envelope.wrapped),wrappingKey,"AES-KW",{name:"AES-GCM"},true,["decrypt"]);
+ }catch(e){
+  return deriveKey(password.trim().toUpperCase());
+ }
+}
 async function unlock(){
- const pw=document.getElementById("pw").value.trim().toUpperCase();
+ const pw=document.getElementById("pw").value;
  document.getElementById("lockmsg").textContent="";
- try{KEY=await deriveKey(pw);await boot();
+ try{KEY=await reportKeyForPasscode(pw);await boot();
   const raw=await crypto.subtle.exportKey("raw",KEY);
   try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
  }catch(e){document.getElementById("lockmsg").textContent="Wrong passcode or data unavailable";KEY=null;}
