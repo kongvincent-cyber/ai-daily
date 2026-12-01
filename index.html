@@ -64,10 +64,10 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
 </style><link rel="stylesheet" href="workspace.css?v=20261013-desktop1"></head><body>
-<div id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
+<form id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
 <div style="font-size:17px;font-weight:700">AI 6-Layer Daily</div>
-<input id="pw" type="password" placeholder="Enter passcode" autocomplete="current-password">
-<button onclick="unlock()">Unlock</button><div id="lockmsg"></div></div>
+<input id="pw" name="password" type="password" placeholder="Enter passcode" autocomplete="current-password">
+<button type="submit">Unlock</button><button type="button" id="retry-unlock" hidden>Retry saved unlock</button><div id="lockmsg" role="status"></div></form>
 <div id="app" style="display:none">
 <header id="app-header">
 <div id="auto-update-status" class="lab" role="status" style="margin-bottom:6px"></div>
@@ -160,19 +160,38 @@ async function verifiedPayload(p){
  guard.formalIndex(data);
  return data;
 }
-async function unlock(){
- const pw=document.getElementById("pw").value.trim().toUpperCase();
- document.getElementById("lockmsg").textContent="";
- try{KEY=await deriveKey(pw);await boot();
-  const raw=await crypto.subtle.exportKey("raw",KEY);
-  try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
- }catch(e){document.getElementById("lockmsg").textContent="Wrong passcode or data unavailable";KEY=null;}
+let unlocking=false;
+async function unlock(saved=false){
+ if(unlocking)return;
+ unlocking=true;
+ const msg=document.getElementById("lockmsg"),retry=document.getElementById("retry-unlock");
+ const pw=document.getElementById("pw");
+ try{
+  if(saved){
+   let k;
+   try{k=localStorage.getItem("k");}
+   catch(e){msg.textContent="Device storage unavailable. Use Password AutoFill.";return;}
+   if(!k){msg.textContent="No saved unlock in this browser. Use Password AutoFill or open the original Home Screen app.";return;}
+   retry.hidden=false;
+   KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),{name:"AES-GCM"},true,["decrypt"]);
+  }else{
+   if(!pw.value.trim()){pw.focus();return;}
+   KEY=await deriveKey(pw.value.trim().toUpperCase());
+  }
+  msg.textContent="Opening encrypted report…";
+  const data=await verifiedPayload("latest.enc");
+  if(!saved){
+   const raw=await crypto.subtle.exportKey("raw",KEY);
+   try{localStorage.setItem("k",btoa(String.fromCharCode(...new Uint8Array(raw))));}catch(e){}
+  }
+  await boot(data);
+ }catch(e){
+  KEY=null;
+  msg.textContent=saved?"Saved unlock could not open the report. Retry when connected.":"Could not open the report. Check the passcode and connection.";
+ }finally{unlocking=false;}
 }
-async function tryCache(){const k=localStorage.getItem("k");if(!k)return;
- try{KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),{name:"AES-GCM"},true,["decrypt"]);await boot();}
- catch(e){KEY=null;document.getElementById("lockmsg").textContent="Saved unlock temporarily unavailable. Please retry when connected.";}}
-async function boot(){
- D=await verifiedPayload("latest.enc");
+async function boot(data){
+ D=data??await verifiedPayload("latest.enc");
  document.getElementById("lock").style.display="none";
  document.getElementById("app").style.display="block";
  SER=null;LASTC=null;openG=null;render();
@@ -610,8 +629,10 @@ async function showAdv(){
   <div class="lab" style="margin-top:6px">Share of the universe names that closed up on the day. ≥70% = broad advance; ≤30% = broad decline; the zone between is where rotation and index-vs-army splits live. Divergence to watch: index up while advancers <50% = narrow leadership.</div>
   <div style="font-size:13px;margin:6px 0">Today: <b>${D.stats.up}%</b></div>${chart}`);
 }
-document.getElementById("pw").addEventListener("keydown",e=>{if(e.key==="Enter")unlock()});
-tryCache();
+document.getElementById("lock").addEventListener("submit",e=>{e.preventDefault();unlock();});
+document.getElementById("retry-unlock").addEventListener("click",()=>unlock(true));
+window.addEventListener("online",()=>{if(!KEY)unlock(true);});
+unlock(true);
 </script>
 <script defer src="workspace.js?v=20261120-dated-release"></script>
 <script defer src="mobile_update.js?v=20261110-production318"></script>
