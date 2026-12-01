@@ -63,6 +63,8 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-detail-table td,.benchmark-detail-table th{padding:5px 3px;text-align:right;border-bottom:1px solid #273247}
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
+#app[data-live-first] #workspace>:not(#feed-slot),#app[data-live-first] #workspace-nav,#app[data-live-first] #dsel,#app[data-live-first] .foot,#app[data-live-first]>details{display:none!important}
+#app:not([data-live-first]) #open-close{display:none}
 </style><link rel="stylesheet" href="workspace.css?v=20261013-desktop1"></head><body>
 <section id="lock"><img src="icon-180.png" width="64" height="64" style="border-radius:14px">
 <div style="font-size:17px;font-weight:700">AI 6-Layer Daily</div>
@@ -71,6 +73,7 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 <label id="restore-option" hidden>用通行密鑰還原裝置 <input id="restore-file" type="file" accept=".json"></label></section>
 <div id="app" style="display:none">
 <header id="app-header">
+<button id="open-close" type="button">開啟完整收市分析</button>
 <div id="stored-session" role="status" class="lab"></div>
 <div id="auto-update-status" class="lab" role="status" style="margin-bottom:6px"></div>
 <h1><span>AI 6-Layer Daily <small class="desktop-only workspace-edition">Market workspace</small></span><span style="display:flex;gap:6px;align-items:center"><label class="lab" for="dsel">收市歷史</label><select id="dsel" onchange="loadDay(this.value)"></select></span></h1>
@@ -233,14 +236,7 @@ async function savedReport(){
    return data;
   }
  }catch(e){}
- // Migrate a complete response retained by the previous app, without a network request.
- try{
-  const r=await fetch("latest.enc",{mode:"same-origin",cache:"only-if-cached"});
-  if(!r.ok)return null;
-  const bytes=await r.arrayBuffer(),data=await verifyBytes("latest.enc",bytes);
-  await rememberReport(bytes,data,r.headers.get("etag"));
-  return data;
- }catch(e){return null;}
+ return null;
 }
 async function verifyBytes(p,bytes,status){
  if(status)status("Decrypting report…");
@@ -274,10 +270,13 @@ async function unlock(){
   const k=localStorage.getItem("k");
   if(!k){msg.textContent="此裝置未獲授權。";restore.hidden=false;return;}
   KEY=await crypto.subtle.importKey("raw",Uint8Array.from(atob(k),c=>c.charCodeAt(0)),"AES-GCM",true,["decrypt"]);
+  const app=document.getElementById("app");
+  app.setAttribute("data-live-first","");
+  app.style.display="block";
+  document.getElementById("lock").style.display="none";
+  window.MassiveLive?.startDevice();
   const local=await savedReport();
-  const data=local||await verifiedPayload("latest.enc",value=>{msg.textContent=value;});
-  boot(data);
-  if(local)queueMicrotask(refreshLatest);
+  if(local){boot(local);queueMicrotask(refreshLatest);}
  }catch(e){
   KEY=null;
   retry.hidden=false;restore.hidden=false;
@@ -322,7 +321,16 @@ async function restoreDevice(file){
  }catch(e){KEY=previous;msg.textContent="未能還原裝置 · "+e.message;}
  finally{unlocking=false;document.getElementById("restore-file").value="";}
 }
+async function openClosingReport(){
+ const button=document.getElementById("open-close"),note=document.getElementById("stored-session");
+ if(!KEY||button.disabled)return;
+ button.disabled=true;
+ try{boot(await verifiedPayload("latest.enc",v=>{note.textContent=v;}));}
+ catch(e){note.textContent="收市分析未能載入 · "+e.message;}
+ finally{button.disabled=false;}
+}
 function boot(data){
+ document.getElementById("app").removeAttribute("data-live-first");
  D=data;
  document.getElementById("stored-session").textContent="報告日期 "+data.date+(reportStored?"":" · 此裝置未能儲存離線副本");
  document.getElementById("lock").style.display="none";
@@ -776,6 +784,7 @@ async function showAdv(){
   <div class="lab" style="margin-top:6px">Share of the universe names that closed up on the day. ≥70% = broad advance; ≤30% = broad decline; the zone between is where rotation and index-vs-army splits live. Divergence to watch: index up while advancers <50% = narrow leadership.</div>
   <div style="font-size:13px;margin:6px 0">Today: <b>${D.stats.up}%</b></div>${chart}`);
 }
+document.getElementById("open-close").addEventListener("click",openClosingReport);
 document.getElementById("retry-unlock").addEventListener("click",unlock);
 document.getElementById("create-recovery").addEventListener("click",createRecovery);
 document.getElementById("restore-file").addEventListener("change",e=>restoreDevice(e.target.files[0]));
@@ -838,7 +847,7 @@ if("serviceWorker" in navigator)navigator.serviceWorker.register("./startup-work
 
 </script>
 <script defer src="massive_live_core.js?v=20261024-layer-close1"></script>
-<script defer src="massive_live.js?v=20261120-dated-release"></script>
+<script defer src="massive_live.js?v=20261201-live-first"></script>
 </body></html>
 
 
