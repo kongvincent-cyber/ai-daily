@@ -57,9 +57,8 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 .benchmark-card [data-benchmark-ma]{font-size:11px;line-height:1.5;margin-top:5px}
 .benchmark-card [data-benchmark-status]{font-size:10px;line-height:1.5;margin-top:4px}
 .benchmark-card[data-benchmark="SOXX"]{grid-column:1/-1}
-#benchmark-kpi{gap:7px;margin:8px 0}#benchmark-more{margin:6px 0 12px}
-#benchmark-more summary{cursor:pointer;font-size:12px;color:#aeb7c9;padding:5px 0}
-#benchmark-extra{margin-top:6px}.benchmark-detail-table{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}
+#benchmark-kpi{gap:7px;margin:8px 0}
+.benchmark-detail-table{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}
 .benchmark-detail-table td,.benchmark-detail-table th{padding:5px 3px;text-align:right;border-bottom:1px solid #273247}
 .benchmark-detail-table td:first-child,.benchmark-detail-table th:first-child{text-align:left}
 @media(min-width:1100px){#benchmark-section .benchmark-card{padding:10px 12px}#benchmark-section .benchmark-card .val{font-size:21px}}
@@ -93,7 +92,7 @@ button{background:#1b2230;color:#aeb7c9;border:1px solid #2a3448;border-radius:8
 <div class="card" id="det" aria-label="Selected stock or analysis"></div>
 </aside>
 <div class="chips" id="chips"></div>
-<section id="benchmark-section" aria-labelledby="benchmark-label"><h2 id="benchmark-label">主要市場 · ETF 代理</h2><div class="lab">日變幅與200天線狀態分開顯示 · 點選查看收市歷史</div><div class="kpi" id="benchmark-kpi"></div><details id="benchmark-more"><summary>更多比較 · 等權標普500 RSP</summary><div id="benchmark-extra"></div></details></section>
+<section id="benchmark-section" aria-labelledby="benchmark-label"><h2 id="benchmark-label">主要市場 · ETF 代理</h2><div class="lab">長線 Bull／Bear 按現價與200天線試算 · 點選查看收市歷史</div><div class="kpi" id="benchmark-kpi"></div></section>
 <section id="strike-section" aria-label="Daily strike plan"><div id="strike"></div></section>
 <section id="statistics-section" aria-labelledby="closing-label"><h2 id="closing-label">收市分析</h2><button id="stats-view" onclick="window.MassiveLive?.toggleStats()">顯示收市分析</button><div id="stats-status" class="lab" style="margin:6px 0"></div><div class="kpi" id="kpi"></div><div id="ttags"></div></section>
 <section id="group-section" class="card" aria-labelledby="group-title"><h2 id="group-title" style="margin:0">Group strength</h2><div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"><button id="sbtn" onclick="tg(event)">Sort: median %</button><button id="ranking-view" onclick="window.MassiveLive?.toggleRankings()">顯示收市分析</button></div><div id="group-status" class="lab"></div><div id="grows"></div></section>
@@ -332,14 +331,13 @@ function render(){
  if(window.AIDailyMembershipGuard.isHistorical(D))document.getElementById('sub').textContent+=' · 封存歷史版本';
  document.getElementById("chips").innerHTML=
   `<span class="chip" style="cursor:pointer" onclick="showChar()">${charTxt()} <span style="color:#5c6577">ⓘ</span></span>`+
-  `<span class="chip" style="cursor:pointer" onclick="showRegime()">SPY 長線 · ${D.regime==="牛"?"Bull":"Bear"} · vs 200DMA ${fp(D.spy.ma200,1)} <span style="color:#5c6577">ⓘ</span></span>`+
+  `<span class="chip" style="cursor:pointer" onclick="showRegime()"><span data-spy-regime>SPY 長線 · 載入中</span> <span style="color:#5c6577">ⓘ</span></span>`+
   (D.lead3.length?`<span class="chip">3-day leaders: ${D.lead3.map(g=>htmlText(groupName(g))).join(", ")}</span>`:"");
  renderStrike();
  document.getElementById('closing-label').textContent='收市分析 · '+D.date+'（以下統計不是盤中報價）';
- const bmNames={SPY:'S&P 500 · 標普500',QQQ:'Nasdaq-100 · 納指100',DIA:'Dow Jones · 道指',IWM:'Russell 2000 · 小型股',SOXX:'Semiconductors · 半導體',RSP:'S&P 500 · 等權標普'};
+ const bmNames={SPY:'S&P 500 · 標普500',QQQ:'Nasdaq-100 · 納指100',DIA:'Dow Jones · 道指',IWM:'Russell 2000 · 小型股',SOXX:'Semiconductors · 半導體',RSP:'S&P 500 · 等權標普500',QQQE:'Nasdaq-100 · 等權納指100'};
  const bmCard=t=>`<button type="button" class="card benchmark-card" data-benchmark="${t}" onclick="window.MassiveLive?.showBenchmark('${t}')" aria-label="${bmNames[t]} ${t} 收市歷史"><div class="benchmark-name">${bmNames[t]} <span class="lab">${t}</span></div><div class="benchmark-numbers"><span data-benchmark-price>—</span><span class="val" data-benchmark-return>—</span></div><div class="lab" data-benchmark-ma>200DMA · 資料待核實</div><div class="lab" data-benchmark-status>載入收市資料</div></button>`;
- document.getElementById('benchmark-kpi').innerHTML=['SPY','QQQ','DIA','IWM','SOXX'].map(bmCard).join('');
- document.getElementById('benchmark-extra').innerHTML=bmCard('RSP');
+ document.getElementById('benchmark-kpi').innerHTML=['SPY','QQQ','RSP','QQQE','DIA','IWM','SOXX'].map(bmCard).join('');
  document.getElementById("kpi").innerHTML=[
   ["Capex − Software",fp(D.bloc.cap-D.bloc.sw)+"pp",cls(D.bloc.cap-D.bloc.sw),"showCapSw"],
   ["Advancers (of "+(D.usize||255)+")",D.stats.up+"%",D.stats.up>=50?"pos":"neg","showAdv"],
@@ -641,8 +639,9 @@ function showChar(){
   <div class="lab" style="margin-top:4px">Leaders = the 2 groups with the highest median day % that session.</div>`);
 }
 function showRegime(){
- panel(`<b>SPY 長線 regime · 200天平均線</b>
-  <div class="lab" style="margin-top:6px">沿用原研究規則：SPY 收市高於200天平均線為 <b>Bull</b>，否則為 <b>Bear</b>。原研究框架只在 Bull regime 考慮新入場。</div>
+ panel(`<b>SPY 長線 · 200天平均線</b>
+  <div class="lab" style="margin-top:6px">行情顯示以最新成交價及之前199個交易日的收市價試算當日200天平均線。盤前及盤後的成交亦可令標籤改變。</div>
+  <div class="lab" style="margin-top:6px">正式策略沿用原研究規則：SPY 收市高於200天平均線為 <b>Bull</b>，否則為 <b>Bear</b>。原研究框架只在 Bull regime 考慮新入場。</div>
   <div style="font-size:13px;margin-top:7px">${D.date} 收市 · SPY 距200天線 <b>${fp(D.spy.ma200,1)}</b>；這是均線距離，並非當日升跌。</div>
   <div class="lab" style="margin-top:7px">這個標籤描述 SPY 的長線趨勢。「今日出擊」另按 QQQ 派貨日決定短線檔位，所以 Bull 與減注可以同時出現。其他市場的200天線只作比較，不影響出擊檔位。</div>`);
 }
@@ -718,8 +717,8 @@ unlock(true);
 })();
 
 </script>
-<script defer src="massive_live_core.js?v=20261024-layer-close1"></script>
-<script defer src="massive_live.js?v=20261201-feed-start"></script>
+<script defer src="massive_live_core.js?v=20261203-live-benchmark"></script>
+<script defer src="massive_live.js?v=20261203-live-benchmark"></script>
 </body></html>
 
 

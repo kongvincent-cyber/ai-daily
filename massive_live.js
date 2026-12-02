@@ -11,7 +11,7 @@
   const money=x=>Number.isFinite(x)?'$'+x.toFixed(x<1?4:2):'—';
   const pct=x=>(x>0?'+':'')+x.toFixed(2)+'%';
   const clock=t=>new Date(t).toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})+' 香港';
-  const benchmarkNames={SPY:'S&P 500 · 標普500',QQQ:'Nasdaq-100 · 納指100',DIA:'Dow Jones · 道指',IWM:'Russell 2000 · 小型股',SOXX:'Semiconductors · 半導體',RSP:'S&P 500 · 等權標普'};
+  const benchmarkNames={SPY:'S&P 500 · 標普500',QQQ:'Nasdaq-100 · 納指100',DIA:'Dow Jones · 道指',IWM:'Russell 2000 · 小型股',SOXX:'Semiconductors · 半導體',RSP:'S&P 500 · 等權標普500',QQQE:'Nasdaq-100 · 等權納指100'};
   function node(tag,value,className) {const e=document.createElement(tag);if(value!=null)e.textContent=value;if(className)e.className=className;return e;}
   function message(phase,detail='') {state.phase=phase;state.detail=detail;paint();}
   function overlayMembers(){
@@ -31,7 +31,7 @@
     const b=transitionRoster(packet);
     return b&&C.analysisView(packet.date,b,state.market,Date.now(),rankingView).live?b:null;
   }
-  function symbols() {return [...new Set(Object.values(overlayMembers()).flat().map(m=>m.t).concat(['SPY','QQQ','IWM','RSP','SMH','SOXX','DIA']))].filter(t=>/^[A-Z][A-Z0-9.\-]{0,14}$/.test(t));}
+  function symbols() {return [...new Set(Object.values(overlayMembers()).flat().map(m=>m.t).concat(Object.keys(benchmarkNames),'SMH'))].filter(t=>/^[A-Z][A-Z0-9.\-]{0,14}$/.test(t));}
   async function deviceKey() {
     if (typeof KEY==='undefined'||!KEY) throw Error('Unlock');
     return crypto.subtle.importKey('raw',await crypto.subtle.exportKey('raw',KEY),{name:'AES-GCM'},false,['encrypt','decrypt']);
@@ -116,6 +116,7 @@
       if(state.snapshotCount!==ts.length)warnings.push('行情快照 '+state.snapshotCount+'/'+ts.length);
     } else warnings.push('快照暫未取得；保留已收到嘅報價時間');
     state.factors=null;
+    const factorAsOf=state.baseline?.asof;
     if(state.baseline)try {
       const today=C.day(Date.now());
       if(state.baseline.asof===today)state.factors=Object.fromEntries(ts.map(t=>[t,1]));
@@ -124,7 +125,8 @@
         if(sp.next_url||!Array.isArray(sp.results))throw Error('Splits');
         state.factors=C.splitFactors(sp.results,state.baseline.asof,today,ts);
       }
-    } catch(_) {warnings.push('拆股基準未核實；盤中指數暫停');}
+      if(state.factors&&state.baseline?.asof===factorAsOf)state.benchmarkFactors={asof:factorAsOf,day:today,values:state.factors};
+    } catch(_) {if(g!==state.generation)return;state.benchmarkFactors=null;warnings.push('拆股基準未核實；盤中指數暫停');}
     if(g!==state.generation)return;
     state.dataDetail=warnings.join(' · ');refreshGeneration=null;paint();
   }
@@ -472,32 +474,60 @@
     if(D?.date===date&&t==='QQQ'&&Number.isFinite(D.qqq))return {date,close:null,change_pct:D.qqq,ma200:null,distance_pct:null,stale:false,legacy:true};
     return allowOlder&&rows.length?{...rows[rows.length-1],stale:true}:null;
   }
+  function benchmarkDate(historical,today) {
+    const selected=D?.date,asof=state.baseline?.benchmarks?.asof;
+    if(!historical&&asof===state.baseline?.asof&&asof<=today&&(!selected||asof>selected))return asof;
+    return selected||today;
+  }
+  function benchmarkView(t,now,historical,session,active) {
+    const today=C.day(now),baseline=state.baseline,packet=baseline?.benchmarks;
+    const closeDate=benchmarkDate(historical,today);
+    const closeTime=packet?.asof===today?Date.parse(packet.session_close_utc):NaN;
+    const closing=benchmarkClose(t,closeDate,!historical);
+    const row=state.book.rows.get(t),quote=C.displayed(row);
+    const current=!historical&&Number.isFinite(quote?.price)&&quote.price>0&&Number.isFinite(quote.priceAt)&&
+      quote.priceAt<=now&&C.day(quote.priceAt)===today&&
+      !(closing?.date===today&&Number.isFinite(closeTime)&&quote.priceAt<=closeTime);
+    const pending=!historical&&active&&!current&&closing?.date!==today;
+    const fresh=current&&active&&state.enabled&&now-quote.priceAt<=120000;
+    const returnReady=current&&Number.isFinite(row?.previousClose)&&row.previousClose>0&&row.previousCloseSession===today;
+    const change=current?(returnReady?(quote.price/row.previousClose-1)*100:null):pending?null:closing?.change_pct;
+    const price=current?quote.price:pending?null:closing?.close;
+    const factors=state.benchmarkFactors;
+    const factor=factors?.day===today&&factors.asof===baseline?.asof?factors.values[t]:null;
+    const ma=current?C.liveBenchmarkMA(baseline,t,today,price,factor):pending?null:closing?.ma200;
+    const distance=Number.isFinite(ma)&&ma>0&&Number.isFinite(price)?(price/ma-1)*100:
+      !current&&!pending?closing?.distance_pct:null;
+    const timing=current?(fresh?'即時':'最後成交'):pending?'即時待價':'收市';
+    const trend=Number.isFinite(distance)?(distance>0?'Bull':'Bear'):null;
+    const comparison=trend?`${timing} ${trend} · 距200DMA ${pct(distance)}`:
+      pending?'等候即時成交':`${timing} · 200DMA 資料待核實`;
+    const status=current?
+      `${session} · ${clock(quote.priceAt)}${now-quote.priceAt>120000?' · 成交已逾兩分鐘':''} · ${returnReady?'日變幅 vs 上日收市':'日變幅基準待核實'}`:
+      pending?`${session} · 等候本交易日成交`:closing?
+      `${closing.stale?'最後可用收市':'收市'} ${closing.date} · 日變幅 vs 上日收市${historical?' · 歷史資料':''}`:
+      `${closeDate} 收市資料未取得`;
+    return {price,change,trend,comparison,status,closeDate:!current&&!pending?closing?.date:null};
+  }
   function paintBenchmarks(now,historical,session,active) {
     if(!D?.date)return;
     const title=document.getElementById('benchmark-label');
-    title.textContent=historical?'主要市場 · 收市歷史 '+D.date:
-      active?'主要市場 · 今日行情 '+C.day(now):'主要市場 · 最近收市 '+D.date;
+    title.textContent=historical?'主要市場 · 收市歷史 '+D.date:'主要市場 · 最新行情 '+C.day(now);
     document.querySelectorAll('[data-benchmark]').forEach(el=>{
-      const t=el.dataset.benchmark,closing=benchmarkClose(t,D.date,!historical);
-      const row=state.book.rows.get(t),quote=C.displayed(row);
-      const current=!historical&&Number.isFinite(quote?.price)&&quote.price>0&&Number.isFinite(quote.priceAt)&&
-        quote.priceAt<=now&&C.day(quote.priceAt)===C.day(now);
-      const returnReady=current&&Number.isFinite(row?.previousClose)&&row.previousClose>0&&row.previousCloseSession===C.day(now);
-      const change=current?(returnReady?(quote.price/row.previousClose-1)*100:null):
-        Number.isFinite(closing?.change_pct)?closing.change_pct:null;
-      const price=current?quote.price:closing?.close;
+      const t=el.dataset.benchmark,v=benchmarkView(t,now,historical,session,active);
       const value=el.querySelector('[data-benchmark-return]');
-      value.textContent=change==null?'—':pct(change);value.className='val '+(change>0?'pos':change<0?'neg':'neu');
-      el.querySelector('[data-benchmark-price]').textContent=Number.isFinite(price)?money(price):'—';
-      const ma=el.querySelector('[data-benchmark-ma]'),distance=closing?.distance_pct;
-      ma.className='lab '+(Number.isFinite(distance)?cls(distance):'neu');
-      ma.textContent=Number.isFinite(distance)?`距200DMA ${pct(distance)} · ${distance>0?'上方':distance<0?'下方':'持平'} · ${closing.date} 收市`:
-        closing?`200DMA · 資料不足 · ${closing.date}`:'200DMA · 資料未取得';
-      const status=el.querySelector('[data-benchmark-status]');
-      status.textContent=current?
-        `${active?session:'今日最後成交'} · ${clock(quote.priceAt)}${now-quote.priceAt>120000?' · 最後價／非新成交':''} · ${returnReady?'日變幅 vs 上日收市':'日變幅基準待核實'}`:
-        closing?`${closing.stale?'資料過期 · 最後可用收市':'收市'} ${closing.date} · 日變幅 vs 上日收市${historical?' · 歷史資料':''}`:
-        `${D.date} 收市資料未取得${historical?' · 不沿用其他交易日':''}`;
+      value.textContent=Number.isFinite(v.change)?pct(v.change):'—';value.className='val '+cls(v.change);
+      el.querySelector('[data-benchmark-price]').textContent=money(v.price);
+      const indicator=el.querySelector('[data-benchmark-ma]');
+      indicator.className='lab '+(v.trend?(v.trend==='Bull'?'pos':'neg'):'neu');
+      indicator.textContent=v.comparison;
+      el.querySelector('[data-benchmark-status]').textContent=v.status;
+      if(t==='SPY'){
+        const chip=document.querySelector('[data-spy-regime]');
+        if(chip)chip.textContent='SPY 長線 · '+v.comparison+(v.closeDate?' · '+v.closeDate:'');
+      }
+      const detail=document.querySelector(`[data-benchmark-inspect="${t}"]`);
+      if(detail)detail.textContent=money(v.price)+' · '+v.comparison+' · '+v.status;
     });
   }
   function benchmarkChart(rows) {
@@ -512,7 +542,8 @@
   }
   function showBenchmark(t) {
     if(!benchmarkNames[t]||!D?.date)return;
-    const date=D.date,historical=date!==state.latest.date,rows=benchmarkRows(t,date),exact=benchmarkClose(t,date,false);
+    const historical=D.date!==state.latest.date,date=benchmarkDate(historical,C.day(Date.now()));
+    const rows=benchmarkRows(t,date),exact=benchmarkClose(t,date,false);
     const visible=rows.slice(-10),selected=exact||(!historical?benchmarkClose(t,date,true):null);
     if(!visible.length&&exact)visible.push(exact);
     const descriptions={SPY:'追蹤標普500的大型股 ETF。原有長線 regime 仍由 SPY 的正式收市與200天線判斷。',
@@ -520,12 +551,14 @@
       DIA:'追蹤 Dow Jones Industrial Average 的 ETF；道指由30隻藍籌股組成，按股價加權。',
       IWM:'追蹤 Russell 2000 的小型股 ETF，用來對照大型股以外的市場表現。',
       SOXX:'半導體行業 ETF，追蹤 NYSE Semiconductor Index；這個報價不是費城 SOX 指數點數。',
+      QQQE:'追蹤 Nasdaq-100 Equal Weighted Index 的 ETF，與 QQQ 對照可觀察納指100的權重集中效果。',
       RSP:'等權標普500 ETF。與 SPY 比較可觀察權重集中情況；它並非升跌家數或完整市場寬度。'};
     const summary=selected?`<div style="margin:8px 0;font-size:13px">${selected.date} 收市 <b>${money(selected.close)}</b> · 日變幅 <b class="${cls(selected.change_pct)}">${Number.isFinite(selected.change_pct)?pct(selected.change_pct):'—'}</b><br>200DMA ${money(selected.ma200)} · 距離 <b class="${cls(selected.distance_pct)}">${Number.isFinite(selected.distance_pct)?pct(selected.distance_pct):'—'}</b>${selected.stale?'<br><span class="neg">資料過期，顯示最後可用收市。</span>':''}</div>`:
       `<div class="lab" style="margin:9px 0">${date} 收市資料未取得；未以其他日期補代。</div>`;
     const table=visible.length?`<table class="benchmark-detail-table"><thead><tr><th>收市日期</th><th>ETF 股價</th><th>日變幅</th><th>距200DMA</th></tr></thead><tbody>${visible.slice().reverse().map(r=>`<tr><td>${r.date}</td><td>${money(r.close)}</td><td class="${cls(r.change_pct)}">${Number.isFinite(r.change_pct)?pct(r.change_pct):'—'}</td><td class="${cls(r.distance_pct)}">${Number.isFinite(r.distance_pct)?pct(r.distance_pct):'—'}</td></tr>`).join('')}</tbody></table>`:'';
     const legacyChart=!historical&&(t==='SPY'||t==='QQQ')?`<button type="button" style="margin-top:9px" onclick="show${t}()">原有完整日線圖</button>`:'';
-    panel(`<div data-benchmark-detail="${t}"><b>${benchmarkNames[t]} · ${t}</b><div class="lab" style="margin-top:6px">${descriptions[t]} 價格單位為美元／ETF 股。</div>${summary}${benchmarkChart(rows)}${table}<div class="lab" style="margin-top:8px">均線與距離使用各日正式收市資料；少於200個交易日或資料未齊時顯示「—」。歷史只顯示至所選日期 ${date}。</div>${legacyChart}</div>`);
+    panel(`<div data-benchmark-detail="${t}"><b>${benchmarkNames[t]} · ${t}</b><div class="lab" style="margin-top:6px">${descriptions[t]} 價格單位為美元／ETF 股。</div>${historical?'':'<div style="margin-top:8px" data-benchmark-inspect="'+t+'"></div>'}${summary}${benchmarkChart(rows)}${table}<div class="lab" style="margin-top:8px">均線與距離使用各日正式收市資料；少於200個交易日或資料未齊時顯示「—」。歷史只顯示至所選日期 ${date}。</div>${legacyChart}</div>`);
+    if(!historical)paint();
   }
   function paint() {
     if(!started)return;
@@ -544,7 +577,11 @@
       const list=cardEl.querySelector('[data-price-details]').open?symbols().filter(t=>t.includes(query)):Object.keys(benchmarkNames);
       const target=cardEl.querySelector('[data-price-details]').open?tableEl:box;
       if(target!==box)box.textContent="";
-      target.replaceChildren(...list.map(t=>node('div',t+' · '+priceLine(t,now),'lab')));
+      target.replaceChildren(...list.map(t=>{
+        if(!benchmarkNames[t])return node('div',t+' · '+priceLine(t,now),'lab');
+        const v=benchmarkView(t,now,false,session,active);
+        return node('div',t+' · '+money(v.price)+' · '+v.comparison+' · '+v.status,'lab');
+      }));
       cardEl.querySelector('[data-layer-details]').hidden=true;
       return;
     }

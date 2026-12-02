@@ -201,6 +201,45 @@
     }
     return f;
   }
+  const benchmarkSums=new WeakMap();
+  function last199Sum(symbol) {
+    if(Number.isFinite(symbol.sum_last_199)&&symbol.sum_last_199>0)return symbol.sum_last_199;
+    if(benchmarkSums.has(symbol))return benchmarkSums.get(symbol);
+    // Legacy packets store closes in each session's share units. Use them only
+    // when their last 200 reproduce the verified average and the daily returns
+    // confirm a common share basis across that entire window.
+    const rows=symbol.rows.slice(-200),last=rows[rows.length-1];
+    let sum=null;
+    if(rows.length===200&&rows.every((r,i)=>Number.isFinite(r.close)&&r.close>0&&
+        (!i||(r.date>rows[i-1].date&&Number.isFinite(r.change_pct)&&
+          Math.abs(100*(r.close/rows[i-1].close-1)-r.change_pct)<0.000001)))) {
+      const total=rows.reduce((s,r)=>s+r.close,0);
+      if(Math.abs(total/200-last.ma200)<1e-8)sum=total-rows[0].close;
+    }
+    benchmarkSums.set(symbol,sum);
+    return sum;
+  }
+  function liveBenchmarkMA(baseline,ticker,today,price,factor) {
+    const packet=baseline?.benchmarks,symbol=packet?.symbols?.[ticker];
+    if(!Number.isFinite(price)||price<=0||packet?.schema!==1||!symbol?.asof||
+        symbol.status!=='ok'||symbol.asof!==packet.asof||symbol.asof!==baseline.asof||
+        !Array.isArray(symbol.rows)||!symbol.rows.length)return null;
+    const last=symbol.rows[symbol.rows.length-1];
+    if(last.date!==symbol.asof||!Number.isFinite(last.ma200)||last.ma200<=0||
+        !Number.isFinite(last.close)||last.close<=0)return null;
+    let before;
+    if(symbol.asof===today) {
+      // The published 200-session average already includes today's official close.
+      before=200*last.ma200-last.close;
+    } else {
+      if(symbol.asof>today||baseline.next_session!==today||!Number.isFinite(factor)||factor<=0)return null;
+      const sum=last199Sum(symbol);
+      if(sum==null)return null;
+      before=sum*factor;
+    }
+    const ma=(before+price)/200;
+    return Number.isFinite(ma)&&ma>0?ma:null;
+  }
   function layer(baseline,g,book,market,factors,now) {
     const spec = baseline?.layers?.[g];
     const today = day(now);
@@ -310,7 +349,7 @@
     if (price>=p.zone?.[0] && price<=p.zone?.[1]) return '在承接區；仍需收市確認';
     return `距突破 ${((p.bo/price-1)*100).toFixed(2)}%`;
   }
-  return {Book,Minutes,FiveMinutes,day,minuteET,timestamp,displayed,transport,classifyStatus,splitFactors,layer,layerView,rankings,metrics,analysisView,card};
+  return {Book,Minutes,FiveMinutes,day,minuteET,timestamp,displayed,transport,classifyStatus,splitFactors,liveBenchmarkMA,layer,layerView,rankings,metrics,analysisView,card};
 });
 
 
