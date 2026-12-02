@@ -7,7 +7,7 @@
     phase:'未連接',detail:'',dataDetail:'',socketFailure:null,latest:null,quotes:[],charts:new Map(),controllers:new Set(),owner:crypto.randomUUID(),enabled:false};
   let cardEl,feedEl,tableEl,layerEl,statusEl,keyEl,rememberEl,leaseRelease,leaseTimer,leaseFallback=false;
   let reconnectTimer,handshakeTimer,stableTimer,refreshTimer,paintTimer,started=false,lastPacketDate='',lastPacketRevision='';
-  let rankingView='live',statsView='live',refreshGeneration=null,watchdogTimer;
+  let rankingView='live',statsView='live',refreshCycle=null,watchdogTimer;
   const money=x=>Number.isFinite(x)?'$'+x.toFixed(x<1?4:2):'—';
   const pct=x=>(x>0?'+':'')+x.toFixed(2)+'%';
   const clock=t=>new Date(t).toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})+' 香港';
@@ -58,6 +58,18 @@
       if(j.status==='NOT_AUTHORIZED')throw Error('Authorization');if(j.status==='ERROR')throw Error('Provider error');return j;
     } finally {clearTimeout(timer);state.controllers.delete(ac);}
   }
+  function syncBookSymbols() {
+    const before=state.book.symbols,after=new Set(symbols());
+    const added=[...after].filter(t=>!before.has(t)),removed=[...before].filter(t=>!after.has(t));
+    state.book.symbols=after;
+    for(const t of removed)state.book.rows.delete(t);
+    if(state.ws?.readyState===1&&state.authenticated){
+      if(removed.length)state.ws.send(JSON.stringify({action:'unsubscribe',params:removed.map(t=>'A.'+t).join(',')}));
+      if(added.length)state.ws.send(JSON.stringify({action:'subscribe',params:added.map(t=>'A.'+t).join(',')}));
+    }
+    refreshCycle?.request(added);
+    return added;
+  }
   async function loadBaseline(g=state.generation) {
     const ac=new AbortController();state.controllers.add(ac);const timer=setTimeout(()=>ac.abort(),10000);
     try {const r=await fetch('live_baseline.enc?t='+Date.now(),{cache:'no-store',signal:ac.signal});
@@ -71,50 +83,40 @@
       }
       catch(error){state.baseline=null;state.factors=null;state.indexError=error.message;throw error;}
       if(g!==state.generation)return;
-      const before=new Set(symbols());
       state.baseline=b;
-      const after=symbols();if(state.book)state.book.symbols=new Set(after);
-      if(state.ws?.readyState===1&&state.authenticated){
-        const added=after.filter(t=>!before.has(t)),removed=[...before].filter(t=>!after.includes(t));
-        if(removed.length)state.ws.send(JSON.stringify({action:'unsubscribe',params:removed.map(t=>'A.'+t).join(',')}));
-        if(added.length)state.ws.send(JSON.stringify({action:'subscribe',params:added.map(t=>'A.'+t).join(',')}));
-      }
+      if(state.book)syncBookSymbols();
     } catch (_) { /* Retain dated baseline; its session checks still apply. */ }
     finally {clearTimeout(timer);state.controllers.delete(ac);}
   }
-  async function refresh(g) {
-    if(!state.key||g!==state.generation||refreshGeneration===g)return;
-    refreshGeneration=g;
-    if(!state.latest&&!state.baseline){
-      const query=encodeURIComponent(symbols().join(','));
-      api('/v2/snapshot/locale/us/markets/stocks/tickers?include_otc=false&tickers='+query,g).then(value=>{
-        if(g===state.generation&&Array.isArray(value.tickers)){state.book.snapshot(value.tickers,Date.now());paint();}
-      }).catch(()=>{});
+  async function refresh(g,initial=symbols()) {
+    if(!state.key||g!==state.generation||refreshCycle?.g===g)return;
+    const requested=new Set(),received=new Set(),jobs=[],warnings=new Set();
+    function request(tickers) {
+      const batch=tickers.filter(t=>!requested.has(t));
+      if(!batch.length)return;
+      batch.forEach(t=>requested.add(t));
+      const path='/v2/snapshot/locale/us/markets/stocks/tickers?include_otc=false&tickers='+encodeURIComponent(batch.join(','));
+      jobs.push(api(path,g).then(value=>{
+        if(g!==state.generation)return;
+        if(!Array.isArray(value.tickers))throw Error('Invalid snapshot');
+        for(const x of value.tickers)received.add(x.ticker);
+        state.book.snapshot(value.tickers,Date.now());
+        state.lastSnapshotAt=Date.now();paint();
+      }).catch(error=>{
+        if(g!==state.generation)return;
+        warnings.add(error.message==='Authorization'?'快照驗證未通過；請核對 key／權限，串流獨立運作':'快照暫未取得；保留已收到嘅報價時間');
+      }));
     }
-    await loadBaseline(g);
-    if(g!==state.generation){refreshGeneration=null;return;}
-    const ts=symbols();let warnings=[];
-    const apply=(index,value)=>{
-      if(g!==state.generation)return value;
-      if(index===0)state.market=value;
-      if(index===1&&Array.isArray(value.tickers)) {
-        state.book.snapshot(value.tickers,Date.now());state.snapshotCount=value.tickers.filter(x=>ts.includes(x.ticker)).length;
-        state.lastSnapshotAt=Date.now();
-      }
-      paint();return value;
-    };
-    const calls=await Promise.allSettled([
-      api('/v1/marketstatus/now',g).then(x=>apply(0,x)),
-      api('/v2/snapshot/locale/us/markets/stocks/tickers?include_otc=false&tickers='+encodeURIComponent(ts.join(',')),g).then(x=>apply(1,x))
-    ]);
+    refreshCycle={g,request};
+    request(initial);
+    const market=api('/v1/marketstatus/now',g).then(value=>{
+      if(g===state.generation){state.market=value;paint();}
+    }).catch(()=>{
+      if(g===state.generation){state.market=null;warnings.add('市場狀態未核實');paint();}
+    });
+    await Promise.all([market,loadBaseline(g)]);
     if(g!==state.generation)return;
-    // REST endpoint refusal must not kill an independently authenticated stream.
-    if(calls[1].status==='rejected'&&calls[1].reason.message==='Authorization')warnings.push('快照驗證未通過；請核對 key／權限，串流獨立運作');
-    if(calls[0].status==='fulfilled')state.market=calls[0].value;else {state.market=null;warnings.push('市場狀態未核實');}
-    if(calls[1].status==='fulfilled'&&Array.isArray(calls[1].value.tickers)) {
-      state.book.snapshot(calls[1].value.tickers,Date.now());state.snapshotCount=calls[1].value.tickers.filter(x=>ts.includes(x.ticker)).length;
-      if(state.snapshotCount!==ts.length)warnings.push('行情快照 '+state.snapshotCount+'/'+ts.length);
-    } else warnings.push('快照暫未取得；保留已收到嘅報價時間');
+    const ts=symbols();
     state.factors=null;
     const factorAsOf=state.baseline?.asof;
     if(state.baseline)try {
@@ -126,9 +128,15 @@
         state.factors=C.splitFactors(sp.results,state.baseline.asof,today,ts);
       }
       if(state.factors&&state.baseline?.asof===factorAsOf)state.benchmarkFactors={asof:factorAsOf,day:today,values:state.factors};
-    } catch(_) {if(g!==state.generation)return;state.benchmarkFactors=null;warnings.push('拆股基準未核實；盤中指數暫停');}
+    } catch(_) {if(g!==state.generation)return;state.benchmarkFactors=null;warnings.add('拆股基準未核實；盤中指數暫停');}
     if(g!==state.generation)return;
-    state.dataDetail=warnings.join(' · ');refreshGeneration=null;paint();
+    // Packet or baseline arrival can add tickers while an earlier batch is pending.
+    for(let i=0;i<jobs.length;i++)await jobs[i];
+    if(g!==state.generation)return;
+    const expected=[...requested].filter(t=>state.book.symbols.has(t));
+    const count=expected.filter(t=>received.has(t)).length;
+    if(count!==expected.length)warnings.add('行情快照 '+count+'/'+expected.length);
+    state.dataDetail=[...warnings].join(' · ');refreshCycle=null;paint();
   }
   function closeSocket() {
     clearTimeout(reconnectTimer);clearTimeout(handshakeTimer);clearTimeout(stableTimer);
@@ -136,7 +144,7 @@
     if(old){old.onclose=null;old.onmessage=null;old.onerror=null;old.close();}
   }
   function clearTransport() {
-    closeSocket();clearInterval(refreshTimer);clearInterval(watchdogTimer);refreshGeneration=null;
+    closeSocket();clearInterval(refreshTimer);clearInterval(watchdogTimer);refreshCycle=null;
     for(const ac of state.controllers)ac.abort();state.controllers.clear();
   }
   function socketFallback(phase,detail) {
@@ -653,10 +661,11 @@
     lastPacketDate=packet.date;lastPacketRevision=packet.indexRevision||'';state.latest=packet;
     try {if(state.baseline)window.AIDailyMembershipGuard.liveIndex(packet,state.baseline);}
     catch(error){state.baseline=null;state.factors=null;state.indexError=error.message;}
-    const previous=state.book;state.book=new C.Book(symbols());
-    for(const [t,r] of previous?.rows||[])if(state.book.symbols.has(t))state.book.rows.set(t,r);
-    if(started&&state.key&&state.enabled)await start();
-    else if(started){await loadBaseline();paint();}
+    const added=syncBookSymbols();
+    if(started&&state.key&&state.enabled){
+      if(!refreshCycle)await refresh(state.generation,added);
+      paint();
+    }else if(started){await loadBaseline();paint();}
   }
   async function mount() {
     if(started||typeof KEY==='undefined'||!KEY)return;
