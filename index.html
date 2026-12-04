@@ -693,9 +693,57 @@ unlock(true);
    const toggle=text('button','閱讀全文');toggle.type='button';content.append(toggle);
    if(p.audio_b64){const a=document.createElement('audio');a.controls=true;a.preload='metadata';a.src=file(p.audio_b64,'audio/mpeg');a.style.cssText='display:block;width:100%;margin:12px 0';content.append(a);}
    else content.append(text('p','音頻尚未發布。'));
-   if(p.research_status!=='complete')content.append(text('p','部分財報研究待補；已核實內容及資料限制已列於報告。'));
+   const market=p.kind==='premarket'&&p.source_state;
+   const hkt=value=>new Date(value).toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong',hour12:false});
+   let tableButton;
+   if(market&&(p.reviewed_research_scope||Number.isInteger(market.fresh_trades))&&Number.isInteger(market.coverage_requested)){
+    const total=market.coverage_requested;
+    const detail=[market.fresh_trades,market.quote_only,market.unavailable].every(Number.isInteger)
+      &&market.fresh_trades+market.quote_only+market.unavailable===total;
+    let coverage=`盤前查詢 ${total} 隻`;
+    if(detail)coverage+=` · 20 分鐘內有成交 ${market.fresh_trades} · 只有雙邊報價 ${market.quote_only} · 未有新鮮行情 ${market.unavailable}`;
+    else if(Number.isInteger(market.quote_coverage))coverage+=` · 新鮮價格 ${market.quote_coverage}/${total}`;
+    if(market.market_observation_source)coverage+=' · '+market.market_observation_source;
+    const observedAt=market.market_observation_cutoff||p.input_cutoff;
+    if(observedAt)coverage+=' · 行情表截點 '+hkt(observedAt)+'（香港時間）';
+    if(market.market_observation_cutoff&&new Date(observedAt).getTime()!==new Date(p.input_cutoff).getTime())coverage+=' · 原盤前報告行情截點 '+hkt(p.input_cutoff)+'（香港時間）';
+    content.append(text('p',coverage));
+    if(detail){
+     tableButton=text('button',`查看 ${total} 隻逐股行情及時間`);
+     tableButton.type='button';content.append(tableButton);
+    }
+   }
+   const scope=p.kind==='premarket'&&p.reviewed_research_scope;
+   if(scope){
+    const research=p.premarket_research_review;
+    const labels=[`已覆核 ${scope.movers_reviewed.length} 隻異動股、${scope.earnings_reviewed.length} 份業績及 ${scope.registered_questions_reviewed} 條事前問題。`];
+    if(research)labels.push(`研究核對 ${hkt(scope.mover_reviewed_at||research.reviewed_at)}（香港時間）。`);
+    if(scope.mover_studies?.length){
+     for(const study of [...scope.mover_studies].reverse()){
+      const name=study.kind==='official'?'正式盤前異動覆核':'另行擷取行情研究';
+      labels.push(`${name} · ${hkt(study.market_cutoff)}（香港時間），已覆核 ${study.movers_reviewed.length} 隻：${study.movers_reviewed.join('、')}。`);
+     }
+     labels.push(`早段研究 · ${hkt(research.input_cutoff)}（香港時間），${scope.earlier_movers_reviewed.length} 隻：${scope.earlier_movers_reviewed.join('、')}。`);
+    }else if(research&&new Date(research.input_cutoff).getTime()!==new Date(p.input_cutoff).getTime())labels.push(`研究所用行情截點 ${hkt(research.input_cutoff)}（香港時間）。`);
+    if(scope.remaining_research_duties?.length)labels.push('仍待完成：'+scope.remaining_research_duties.join('；')+'。');
+    if(scope.company_specific_cause_unverified?.length)labels.push('經覆核仍未能確認個別公司催化因素：'+scope.company_specific_cause_unverified.join('、')+'。');
+    content.append(text('p',labels.join(' ')));
+   }else if(p.research_status!=='complete')content.append(text('p','部分財報研究待補；已核實內容及資料限制已列於報告。'));
    const frame=document.createElement('iframe');frame.title='完整每日報告';frame.sandbox='';frame.srcdoc=p.html;frame.hidden=true;frame.style.cssText='width:100%;height:75vh;border:0;background:white;border-radius:8px;margin-top:10px';content.append(frame);
-   toggle.onclick=()=>{frame.hidden=!frame.hidden;toggle.textContent=frame.hidden?'閱讀全文':'收起全文';};
+   let view='full';
+   toggle.onclick=()=>{
+    if(view!=='full'){view='full';frame.srcdoc=p.html;frame.hidden=false;}
+    else frame.hidden=!frame.hidden;
+    frame.title='完整每日報告';toggle.textContent=frame.hidden?'閱讀全文':'收起全文';
+   };
+   if(tableButton)tableButton.onclick=()=>{
+    const doc=new DOMParser().parseFromString(p.html,'text/html');
+    const section=doc.querySelector('#premarket-observations')||
+      Array.from(doc.querySelectorAll('section')).find(s=>s.querySelector('h2')?.textContent==='逐股盤前行情及最後更新時間');
+    if(section){doc.body.replaceChildren(section);view='table';frame.title='逐股盤前行情';frame.srcdoc='<!doctype html>'+doc.documentElement.outerHTML;}
+    else{view='full';frame.title='完整每日報告';frame.srcdoc=p.html;}
+    frame.hidden=false;toggle.textContent=view==='table'?'閱讀全文':'收起全文';frame.scrollIntoView({block:'nearest'});
+   };
    if(p.watchpoint_date===D?.earn?.nx&&p.watchpoints){D.wp=p.watchpoints;const earn=document.getElementById('earn');if(typeof render==='function'){render();}}
   }catch(e){status.textContent='報告暫時載入唔到，請按「重新檢查」。';}
  }
