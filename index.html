@@ -740,7 +740,31 @@ unlock(true);
     const doc=new DOMParser().parseFromString(p.html,'text/html');
     const section=doc.querySelector('#premarket-observations')||
       Array.from(doc.querySelectorAll('section')).find(s=>s.querySelector('h2')?.textContent==='逐股盤前行情及最後更新時間');
-    if(section){doc.body.replaceChildren(section);view='table';frame.title='逐股盤前行情';frame.srcdoc='<!doctype html>'+doc.documentElement.outerHTML;}
+    if(section){
+     const table=section.querySelector('table');
+     if(table){
+      const scroll=doc.createElement('div');scroll.className='quote-scroll';scroll.tabIndex=0;
+      scroll.setAttribute('role','region');scroll.setAttribute('aria-label','逐股盤前行情，可橫向捲動查看全部欄位');
+      const hint=doc.createElement('p');hint.className='quote-scroll-hint';hint.textContent='左右滑動可查看全部欄位，股票代號會保留喺左邊。';
+      table.before(hint,scroll);scroll.append(table);
+      table.setAttribute('aria-label','逐股盤前成交、買賣報價及美東時間');
+      for(const header of table.querySelectorAll('thead th'))header.scope='col';
+      const style=doc.createElement('style');
+      style.textContent=`
+       .quote-scroll{max-width:100%;max-height:70vh;overflow:auto;overscroll-behavior-x:contain}
+       .quote-scroll:focus-visible{outline:2px solid #235487;outline-offset:2px}
+       .quote-scroll table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+       .quote-scroll th,.quote-scroll td{white-space:nowrap;word-break:normal;padding:.45em .65em;text-align:left;border:0;border-bottom:1px solid #d5dbe6}
+       .quote-scroll thead th{position:sticky;top:0;z-index:2;background:#203e64;color:#fff}
+       .quote-scroll tr>:first-child{position:sticky;left:0;box-shadow:1px 0 #d5dbe6}
+       .quote-scroll thead th:first-child{z-index:3}
+       .quote-scroll tbody td:first-child{z-index:1;background:#fff;font-weight:650}
+       .quote-scroll-hint{margin:.5em 0;font:14px/1.5 system-ui,sans-serif;color:#394456}
+       @media(min-width:75em){.quote-scroll-hint{display:none}}`;
+      doc.head.append(style);
+     }
+     doc.body.replaceChildren(section);view='table';frame.title='逐股盤前行情';frame.srcdoc='<!doctype html>'+doc.documentElement.outerHTML;
+    }
     else{view='full';frame.title='完整每日報告';frame.srcdoc=p.html;}
     frame.hidden=false;toggle.textContent=view==='table'?'閱讀全文':'收起全文';frame.scrollIntoView({block:'nearest'});
    };
