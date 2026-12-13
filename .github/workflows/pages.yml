@@ -14,6 +14,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/reports/*.enc
+            !/research/indexes/*.enc
+            /research/indexes/catalog.enc
+      - name: Test archive selection and integrity
+        run: python3 .github/test_build_pages.py
       - name: Preserve active reports and all historical snapshots
         run: python3 .github/build_pages.py
       - uses: actions/upload-artifact@v4
@@ -26,14 +35,27 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 23
     permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy compact App
         id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Record a failed deployment before the single retry
+        if: "!cancelled() && steps.deployment.outcome == 'failure'"
+        run: |
+          echo '::warning::First Pages deployment failed. Retrying the same verified artifact once.'
+          sleep 15
+      - name: Retry the same verified Pages artifact once
+        if: "!cancelled() && steps.deployment.outcome == 'failure'"
+        id: retry
+        uses: actions/deploy-pages@v4
+      - name: Require a confirmed deployment
+        if: "!cancelled() && steps.deployment.outcome != 'success' && steps.retry.outcome != 'success'"
+        run: exit 1
