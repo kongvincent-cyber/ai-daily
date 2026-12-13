@@ -1,14 +1,1 @@
-{
-  "schema": 1,
-  "catalog_sha256": "d5ab1a418fba2531dcc10f13c2e07d42847e57b343001637e26a0f2e10597a7c",
-  "revisions": [
-    {
-      "revision": "b4822ec5733f50e5aa0aabb631cdf521f6178c5ae07d9eff1d72d87dd4faa896",
-      "sha256": "0bc44953e98c58dd6a2c90be74d8221735aca9ffd982527fc091d427f9156939"
-    },
-    {
-      "revision": "fc3defc5b2a75aa6870bd8decec8614e62487e159c4b227c872ea2d9a7fd0129",
-      "sha256": "c5ab357fb84d4ea519e6e022bb88831889c5ae97ed58b34cc998576221baa005"
-    }
-  ]
-}
+{"schema": 1, "catalog_sha256": "c5fe4eac7e4c74ccc5e5043e99e3db2a92a60a37d80f283d795988da8d8987bb", "revisions": [{"revision": "cb7fe0875041d6898811b33024a8169d6926954d64dd8487ea6304c914ec14bf", "sha256": "39eb03340a06c3c4c93d33cd91906fc2cce33bf08cc164d0815aa98d1233f854"}, {"revision": "b4822ec5733f50e5aa0aabb631cdf521f6178c5ae07d9eff1d72d87dd4faa896", "sha256": "0bc44953e98c58dd6a2c90be74d8221735aca9ffd982527fc091d427f9156939"}]}
